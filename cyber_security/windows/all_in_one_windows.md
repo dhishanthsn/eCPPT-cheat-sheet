@@ -1,13 +1,15 @@
+<!-- Synced from Notion: all_in_one_windows. Last edited: unknown -->
+
 # all\_in\_one\_windows — Windows eCPPT Notes
 
 <blockquote>
 Windows commands, security concepts and host-enumeration notes.
 
-<b>Format:</b> command → one-line explanation. Short explanations, full concepts.
+<b>Format:</b> command → detailed walkthrough. Explain the process, expected output, interpretation, next step and troubleshooting path. Keep the wording beginner-friendly and point-to-point; use more lines whenever needed.
 
 <b>Lab rule:</b> Use only systems you own or are authorised to test. Prefer read-only checks. Take a VM snapshot before configuration changes.
 
-The collapsible source modules below are kept unchanged.
+The original module order is retained. Explanations, decision flows and troubleshooting paths have been expanded; use the Operator Playbook first, then follow the relevant module.
 </blockquote>
 
 ## 1. Windows fundamentals
@@ -79,7 +81,7 @@ The collapsible source modules below are kept unchanged.
 | <code>>></code> | Appends output to a file |
 | <code>2></code> | Redirects error output |
 | <code>&&</code> | Runs the next command only if the previous command succeeds |
-| OR operator | Runs the next command only if the previous command fails |
+| <code>&#124;&#124;</code> (double-pipe) | Runs the next command only if the previous command fails |
 | <code>&</code> | Runs commands sequentially regardless of success |
 
 Example evidence capture:
@@ -109,6 +111,8 @@ Each command saves its output to a separate text file.
 | <code>Get-ExecutionPolicy -List</code> | Shows execution-policy settings by scope |
 
 PowerShell commands usually follow <code>Verb-Noun -Parameter Value</code>.
+
+<b>Compatibility note — LocalAccounts:</b> <code>Get-LocalUser</code>, <code>Get-LocalGroup</code> and <code>Get-LocalGroupMember</code> belong to the Microsoft.PowerShell.LocalAccounts module. The module is included with Windows PowerShell 5.1 on supported 64-bit Windows systems, but Microsoft’s cmdlet-version table does not list it as a built-in PowerShell 7 module. If you use <code>pwsh</code> and these commands are missing, switch to 64-bit Windows PowerShell 5.1 for this task or use CMD/CIM-based inventory; do not assume the cmdlet is universally available.
 
 ### Common enumeration commands
 
@@ -619,14 +623,24 @@ Get-WinEvent -LogName 'System' -MaxEvents 50 |
 Shows recent service-installation and service-state events.
 
 ```powershell
-Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' -MaxEvents 50 |
+# Windows PowerShell 5.1 channel
+Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' -MaxEvents 50 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Id -in 4103, 4104 } |
+    Select-Object TimeCreated, Id, Message
+
+# PowerShell 7 channel, when its event provider is registered
+Get-WinEvent -LogName 'PowerShellCore/Operational' -MaxEvents 50 -ErrorAction SilentlyContinue |
     Where-Object { $_.Id -in 4103, 4104 } |
     Select-Object TimeCreated, Id, Message
 ```
 
-<b>What does it do?</b> Displays recent PowerShell module/script-block events when the corresponding logging policies are enabled.
+<b>Detailed walkthrough</b>
 
-Shows recent PowerShell module/script-block events when the channel and policies are enabled.
+1. <b>Channel selection:</b> Windows PowerShell 5.1 commonly writes to <code>Microsoft-Windows-PowerShell/Operational</code>. PowerShell 7 uses <code>PowerShellCore/Operational</code> when the provider/channel is registered.
+2. <b>Event filtering:</b> <code>Where-Object</code> keeps Event 4103 (module logging) and 4104 (script-block logging) from the most recent 50 records in each channel.
+3. <b>Expected output:</b> Timestamp, event ID and message content. 4104 contains processed script-block content; it is not a guaranteed record of the original process command line.
+4. <b>Next:</b> Correlate the script content with Security 4688 or Sysmon Event 1 for process image, parent and command-line context.
+5. <b>If no events:</b> Check whether the channel exists, the provider is registered, the logging policies were enabled before execution, and the account can read the log. Do not infer that PowerShell was unused.
 
 <b>Remember:</b> Event IDs are investigation clues, not proof. If logging is disabled, access is denied or events are missing, record that limitation. Do not clear logs during evidence collection.
 
@@ -661,8 +675,348 @@ Shows recent PowerShell module/script-block events when the channel and policies
 <b>Assessment rule:</b> Do not report privilege escalation just because a setting looks unusual. Show the effective permission, privileged consumer, required trigger and evidence.
 
 <details>
-<summary>MODULE 01 — WINDOWS FUNDAMENTALS</summary>
+<summary>OPERATOR PLAYBOOK — WINDOWS ASSESSMENT DECISION FLOWS</summary>
 
+<b>How to use this page:</b> Follow the branch that matches your result. Do not run every command blindly. Record host, account, time, command, result and next action. Use only within authorised scope.
+
+## 1. Standard code walkthrough
+
+For every command block, answer:
+
+1. <b>Purpose:</b> What question does the command answer?
+2. <b>Process:</b> What does Windows or PowerShell do, in order?
+3. <b>Expected output:</b> Which fields, records, paths, ports or statuses should appear?
+4. <b>Interpretation:</b> What does the result mean, and what does it not prove?
+5. <b>Next step:</b> Which command or investigation follows?
+6. <b>If no result/error:</b> Check permissions, module availability, event policy, channel, time range, target path and OS version. Then use the alternative in the module.
+7. <b>Evidence:</b> Save timestamped output securely.
+
+<b>PowerShell pipeline:</b> The command before <code>|</code> produces objects. Each next cmdlet receives, filters or transforms them. <code>Format-Table</code> and <code>Format-List</code> are display commands; do not place them before <code>Export-Csv</code>.
+
+## 2. Network scan → Windows service investigation
+
+Start only after an authorised scan identifies a Windows host or open port.
+
+```txt
+START
+  |
+  +-- Host reachable?
+  |     +-- NO / filtered → Check scope, route, VPN, firewall and timing.
+  |     |                  Retry one approved port. "Filtered" is not "closed".
+  |     +-- YES → Record IP, hostname, OS evidence and scan time.
+  |
+  +-- TCP port open?
+        +-- NO → Confirm correct host/interface. Check UDP only if scope warrants it.
+        +-- YES → Identify service/version; do not assume port number proves service.
+                  Validate with safe handshake/banner, then follow port branch.
+```
+
+### Common Windows-facing ports
+
+| Port | Likely service | First questions / next step |
+| --- | --- | --- |
+| 53 TCP/UDP | DNS | Is this an authorised DNS server? Query approved records; review recursion/zone exposure |
+| 80 / 443 | HTTP/HTTPS, possibly IIS | Identify site, TLS certificate, host header and app; follow Module 25 |
+| 88 | Kerberos | Confirm domain context, DC identity and time synchronisation |
+| 135 | RPC Endpoint Mapper | Identify exposed RPC services and firewall scope; 135 alone proves no remote execution |
+| 139 / 445 | NetBIOS / SMB | Enumerate shares with approved account; review signing, dialect and both ACL layers |
+| 389 / 636 | LDAP / LDAPS | Confirm domain service; review bind requirements, signing and channel binding |
+| 1433 | Microsoft SQL Server | Identify instance/authentication boundary; review exposure and permissions |
+| 3389 | RDP | Review NLA, allowed groups, MFA/gateway and source restrictions |
+| 5985 / 5986 | WinRM | Check listener/endpoint policy; connectivity is not command authorisation |
+| 49152+ | Dynamic RPC ports (common default range) | Correlate with RPC service and firewall policy; high port alone is not service proof |
+
+<b>Important:</b> Port number is a clue, not service proof. Combine service detection, protocol response, TLS certificate and host-side process mapping.
+
+## 3. If a Windows host has an open port — next steps
+
+### Branch A — SMB (139/445)
+
+1. Confirm SMB and record dialect/signing evidence.
+2. Enumerate shares using only the supplied assessment account.
+3. If a share is listed, test access to its root and a small approved path.
+4. If readable, inventory only in-scope files; do not copy unnecessary sensitive data.
+5. If denied, record identity and denial. Do not guess passwords unless explicitly authorised.
+6. Review share permissions and NTFS permissions separately; effective access depends on both.
+7. Correlate server Security and SMB logs if host access exists.
+
+```powershell
+Get-SmbConnection
+Get-SmbShare
+Get-SmbServerConfiguration |
+    Select-Object EnableSMB1Protocol, EnableSMB2Protocol, RequireSecuritySignature
+```
+
+<b>Process:</b> First cmdlet shows SMB client sessions from this computer; second lists shares hosted locally; third reads selected local SMB server settings.
+
+<b>Expected output:</b> Session/share details and SMB configuration values. These are local-host views; they do not enumerate a remote server's shares.
+
+<b>Next:</b> For a remote target, use the approved SMB enumeration tool and account. Validate share-level and NTFS ACLs separately.
+
+<b>If empty:</b> Check module availability, privileges and whether this computer is the SMB server. For a remote host, use the approved remote-management channel.
+
+### Branch B — RDP (3389)
+
+1. Confirm RDP service; an open port does not mean login is allowed.
+2. Review whether RDP is required and which groups/policies allow access.
+3. Check NLA, MFA/gateway, firewall source scope and patch status.
+4. Correlate Security 4624/4625 with logon type 10, source address and account.
+5. Compare repeated failures with any subsequent success from the same source/account.
+6. If suspicious access is confirmed, preserve evidence and follow incident response.
+
+```powershell
+Get-LocalGroupMember -Group 'Remote Desktop Users' -ErrorAction SilentlyContinue
+Get-WinEvent -FilterHashtable @{
+    LogName='Security'; Id=4624,4625
+    StartTime=(Get-Date).AddHours(-24)
+} -MaxEvents 200 |
+    Select-Object TimeCreated, Id, Message
+```
+
+<b>Process:</b> Lists members of the local Remote Desktop Users group, then retrieves recent successful/failed logon events. Local Administrators may also have RDP rights; this group alone is not the full effective policy.
+
+<b>Expected output:</b> Group members and event messages with logon type/account/source details where auditing is enabled.
+
+<b>Next:</b> Parse logon type 10 and correlate source/account across failures and success. Review NLA and effective policy.
+
+<b>If no events:</b> Check Security log access, audit policy, retention and correct host. Review TerminalServices logs as supplementary evidence.
+
+### Branch C — WinRM (5985/5986)
+
+1. Confirm port/service and whether the listener is expected.
+2. Test connectivity from the approved source.
+3. If it responds, verify authentication and endpoint permissions using an approved test account.
+4. If authentication succeeds but commands fail, inspect endpoint configuration, role capability and account rights.
+5. Review WinRM Operational logs and firewall scope.
+
+```powershell
+Test-WSMan -ComputerName '<target-host>'
+Get-Service WinRM
+winrm enumerate winrm/config/listener
+```
+
+<b>Process:</b> Tests WS-Management response, checks the local WinRM service and lists configured listeners on the local host.
+
+<b>Expected output:</b> WSMan identity/version, service state and listener transport/address.
+
+<b>Next:</b> Verify approved account access; a responding listener does not prove remote shell permission.
+
+<b>If no response:</b> Check service, listener, firewall, DNS, TLS/certificate and network path. Do not enable WinRM in production without change approval.
+
+### Branch D — HTTP/HTTPS (80/443)
+
+1. Identify web server/site; verify Host header and TLS certificate.
+2. Map routes and authentication boundaries.
+3. Review IIS site/app-pool identity and web-root/configuration ACLs.
+4. Test authorisation, upload handling, path handling and input validation safely.
+5. Correlate IIS logs with Windows process/security telemetry.
+6. Follow Module 25; a banner or HTTP response is not proof of vulnerability.
+
+### Branch E — RPC / LDAP / Kerberos / SQL Server
+
+- <b>135/dynamic RPC:</b> map service and firewall scope; review RPC permissions. Port 135 alone does not prove remote execution.
+- <b>389/636 LDAP:</b> confirm domain context, bind security, signing and channel binding. Anonymous bind does not imply sensitive data exposure.
+- <b>88 Kerberos:</b> verify DC, SPNs, time synchronisation and delegation. Port 88 alone is not a finding.
+- <b>1433 SQL Server:</b> identify instance, TLS/authentication and database permissions. If IIS connects to SQL, assess the app-to-database identity boundary.
+
+## 4. Local listener → process → service → permissions
+
+Use this branch when you have local access to the Windows host.
+
+```powershell
+Get-NetTCPConnection -State Listen |
+    Select-Object LocalAddress, LocalPort, OwningProcess |
+    Sort-Object LocalPort
+```
+
+<b>Process:</b> Windows returns listening TCP sockets. Each row includes local address/port and owning PID.
+
+<b>Expected output:</b> Listening sockets. 0.0.0.0 or :: may indicate all interfaces; a specific address may restrict the listener.
+
+<b>Next:</b> Copy a PID and map it:
+
+```powershell
+$pidToCheck = 1234
+Get-CimInstance Win32_Process -Filter "ProcessId = $pidToCheck" |
+    Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine
+Get-CimInstance Win32_Service |
+    Where-Object ProcessId -eq $pidToCheck |
+    Select-Object Name, State, StartName, PathName
+```
+
+<b>Process:</b> Retrieves process image, parent PID, executable path and command line; then checks whether a service is hosted by that PID.
+
+<b>Expected output:</b> Process identity and, if applicable, service name, state and service account.
+
+<b>Next:</b> For a service, inspect service DACL/configuration and executable/parent-folder ACLs. For a non-service process, identify application owner, startup mechanism and logs.
+
+<b>If PID exited/no process:</b> PIDs are reused and short-lived processes disappear. Capture again or use Event 4688/Sysmon Event 1 and service inventory.
+
+## 5. Service/file permission decision flow
+
+```txt
+Unusual service or executable found?
+  |
+  +-- Required and expected/signed?
+  |     +-- YES → verify owner, version, path and baseline.
+  |     +-- NO/UNKNOWN → record name, path, publisher and start type.
+  |
+  +-- Who can change service configuration?
+  |     +-- Excessive principal → validate exact service DACL right.
+  |     +-- Restricted → continue to file path review.
+  |
+  +-- Can an untrusted user write to executable or parent directory?
+        +-- YES → prove privileged service consumes it and identify trigger.
+        +-- NO → review DLL search paths, dependencies, task/GPO deployment.
+
+Do not report escalation until effective permission, privileged consumer,
+trigger, prerequisites and impact are demonstrated.
+```
+
+## 6. Process, persistence and privilege investigation flows
+
+### A. Suspicious process found
+
+```txt
+Unusual process?
+  |
+  +-- Path expected and publisher/signature valid?
+  |     +-- YES → compare version/hash/parent with baseline.
+  |     +-- NO / UNKNOWN → preserve path, hash, signature and command line.
+  |
+  +-- Who started it?
+  |     → inspect parent process, user, integrity level and logon session.
+  |
+  +-- Does it communicate externally?
+  |     +-- YES → map remote IP/port, DNS query and process owner.
+  |     +-- NO → inspect child processes, file writes, registry/task changes.
+  |
+  +-- Corroborating telemetry?
+        → correlate Security 4688, Sysmon 1/3/11/12-14 and PowerShell 4104
+          where those sources are configured.
+        → check for approved admin/security tooling before classifying.
+```
+
+<b>Next:</b> If Office spawned a shell, investigate document origin and child process chain. If a service process is unusual, follow the service branch. If the process exited, pivot to historical process-creation telemetry.
+
+### B. Persistence triage
+
+```txt
+Unexpected execution at startup/logon?
+  |
+  +-- Registry Run/RunOnce or Winlogon?
+  |     → inspect value, target path, user vs machine hive, ACL and signer.
+  |
+  +-- Scheduled task?
+  |     → inspect trigger, action, arguments, principal, run level and task ACL.
+  |
+  +-- Windows service?
+  |     → inspect start type, service account, service DACL, binary path and file ACL.
+  |
+  +-- Startup folder / WMI subscription / other autorun?
+        → identify owner, trigger, executable and relevant telemetry.
+        → validate against approved software and management tools.
+```
+
+<b>If legitimate:</b> Record owner, purpose, publisher and expected deployment method. <b>If unknown:</b> Preserve the entry and referenced file before containment; correlate creation/update events and parent process.
+
+### C. Privilege-escalation assessment
+
+```txt
+Start with whoami /all
+  |
+  +-- Is current token elevated?
+  |     +-- NO → check whether the account is admin with a filtered UAC token.
+  |     +-- YES → record integrity level, groups and enabled privileges.
+  |
+  +-- High-impact privilege enabled?
+  |     → assess documented prerequisites and protected-process boundaries.
+  |
+  +-- Weak service/task/file/registry ACL?
+  |     → identify principal, exact right, inheritance and privileged consumer.
+  |
+  +-- Reachable trigger and impact proven?
+        +-- NO → document as hardening issue or unconfirmed lead.
+        +-- YES → validate safely in a disposable lab and record evidence.
+```
+
+Do not equate Administrators membership with an elevated process. Do not treat SeImpersonatePrivilege or a writable folder as proof by itself. See Supplementary Module 26 for token and service-DACL detail.
+
+### D. Active Directory branch
+
+```txt
+Is the host domain-joined?
+  |
+  +-- NO → continue local-account, local-policy and service assessment.
+  |
+  +-- YES → identify domain, DC and current user.
+          |
+          +-- SMB/LDAP/Kerberos available?
+          |     → enumerate with approved credentials and record policy.
+          |
+          +-- Interesting group/object relationship?
+          |     → validate actual ACL, inheritance and target sensitivity.
+          |
+          +-- Delegation, AD CS, GPO, gMSA or replication rights?
+                → verify configuration and who can modify/retrieve it.
+                → map impact; do not infer exploitability from one attribute.
+```
+
+Use Module 24 for initial enumeration and Module 27 for advanced permission/delegation paths.
+
+### E. Incident-response branch
+
+```txt
+Credible active compromise?
+  |
+  +-- YES → follow the organisation's incident commander/playbook.
+  |          Preserve volatile evidence where feasible; isolate through approved
+  |          containment; preserve central logs and record each action.
+  |
+  +-- UNCERTAIN → collect minimum necessary host, identity, process, network
+  |               and event evidence; avoid destructive cleanup.
+  |
+  +-- NO → document scope, evidence, limitations and hardening recommendations.
+```
+
+Do not kill processes, delete files, clear logs or disable services before considering evidence preservation and operational impact. Coordinate containment with the incident owner.
+
+## 7. No result / command failed — troubleshooting
+
+```txt
+No output or error?
+  |
+  +-- Command not found
+  |     → Check spelling, shell (CMD vs PowerShell), module and OS version.
+  |     → Try: Get-Command <name> -ErrorAction SilentlyContinue
+  |
+  +-- Access denied
+  |     → Record identity/token; determine whether admin rights are required.
+  |     → Use approved access or report limitation; do not blindly elevate.
+  |
+  +-- No events
+  |     → Check channel, event ID, time range, audit policy and retention.
+  |     → Confirm event source is installed/configured (e.g. Sysmon).
+  |
+  +-- No network response
+  |     → Separate DNS, routing, firewall filtering, stopped service and wrong port.
+  |     → Test one approved host/port and record exact error.
+  |
+  +-- Empty object/property missing
+        → Check OS build, module version and object type.
+        → Use Get-Member; not every property exists on every Windows release.
+```
+
+## 8. Evidence capture standard
+
+Record target/hostname, IP, date/time/time zone, operator identity, shell/version, exact command, raw output location, event IDs, source/destination, ACL evidence, interpretation, alternative explanations, confidence and next action. Keep secrets and personal data out of screenshots and GitHub notes.
+
+<b>Workflow rule:</b> Use the relevant module for the concept, then return here to decide the next action. The module index is a reference map; this playbook is the execution order.
+
+</details>
+
+<details>
+<summary>MODULE 01 — WINDOWS FUNDAMENTALS</summary>
 
 ## 1. Learning objectives
 
@@ -704,7 +1058,9 @@ Hardware abstraction and device drivers
 Hardware
 ```
 
-<b>What does it do?</b> Provides a quick reference for windows architecture simplified; use the surrounding explanation for context and prerequisites.
+<b>How to read the diagram</b>
+
+Read from top to bottom: applications call Windows APIs in user mode; system calls cross the user/kernel boundary; kernel components and drivers interact with hardware. The boundary matters because ordinary application access is restricted, while kernel-mode code has much higher privilege. Use this model when assessing driver risk or explaining why a user-mode process cannot directly perform every privileged operation.
 
 ## 3. User mode vs kernel mode
 
@@ -743,7 +1099,18 @@ dir /a:h
 dir /s /b
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>dir</code></b><b>:</b> Lists entries in the current directory (or a supplied path).
+2. <b><code>dir /a</code></b><b>:</b> Includes entries with hidden/system attributes that a normal listing may omit.
+3. <b><code>dir /a:h</code></b><b>:</b> Filters to hidden entries; it does not include every system file unless the attributes match.
+4. <b><code>dir /s /b</code></b><b>:</b> Recurses through subdirectories and prints bare paths, useful for piping into another command. Large trees can produce a lot of output.
+
+<b>Expected output:</b> Names, dates, sizes and attributes; <code>/b</code> prints paths without the normal table header.
+
+<b>Next:</b> Narrow the search to a specific folder or extension, then inspect a candidate with <code>dir /a</code> and <code>icacls</code> before opening it.
+
+<b>If empty:</b> Check the current directory with <code>cd</code>, confirm the path exists, and check access rights. Hidden files are not necessarily suspicious.
 
 ### Change directories
 
@@ -754,7 +1121,7 @@ cd \
 cd /d D:\
 ```
 
-<b>What does it do?</b> Provides a quick reference for change directories; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> <code>cd</code>/<code>Set-Location</code> changes the shell's current working directory. An absolute path starts from a drive/root; <code>..</code> moves to the parent. Run <code>pwd</code>/<code>Get-Location</code> afterward to confirm where relative paths resolve. Quote paths containing spaces; in CMD use <code>cd /d</code> to change both drive and directory.
 
 ### View a directory tree
 
@@ -763,7 +1130,16 @@ tree C:\Users
 tree C:\Users /f
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>tree C:\Users</code></b><b>:</b> Displays the folder hierarchy under the Users directory.
+2. <b><code>tree C:\Users /f</code></b><b>:</b> Includes files as well as folders. This can produce a very large listing on systems with many profiles/files.
+
+<b>Expected output:</b> An ASCII tree of profile folders; <code>/f</code> adds file names.
+
+<b>Next:</b> Use the tree to identify relevant profile paths, then narrow subsequent checks to the required folder. Use <code>dir /a</code> to inspect attributes and <code>icacls</code> to review permissions.
+
+<b>If access is denied:</b> Record the inaccessible path and current identity. Do not assume missing output means the directory is empty.
 
 ### Create, copy, move and remove test items
 
@@ -776,7 +1152,20 @@ del C:\Lab\moved-sample.txt
 rmdir C:\Lab /s /q
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>mkdir</code></b><b>:</b> Creates the lab directory.
+2. <b><code>echo ... ></code></b><b>:</b> Writes the sample text to a new file; <code>></code> overwrites an existing file with the same name.
+3. <b><code>copy</code></b><b>:</b> Creates a second copy of the file.
+4. <b><code>move</code></b><b>:</b> Renames/moves the copied file within the lab directory.
+5. <b><code>del</code></b><b>:</b> Deletes the moved file.
+6. <b><code>rmdir /s /q</code></b><b>:</b> Deletes the lab directory and its remaining contents recursively and without confirmation.
+
+<b>Expected output:</b> Success messages for directory/file operations; some successful commands may print little or nothing.
+
+<b>Next:</b> During practice, verify each step with <code>dir C:\Lab</code> before moving to the next command. Re-create the folder only after confirming the previous cleanup.
+
+<b>Safety:</b> <code>rmdir /s /q</code> is destructive. Keep the exact path as <code>C:\Lab</code>; never substitute a broad path such as <code>C:\</code> or a user profile.
 
 ## 6. PowerShell — file and directory navigation
 
@@ -790,7 +1179,19 @@ Get-ChildItem -Filter "*.exe"
 Get-ChildItem -Path C:\Windows -Force
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>Get-ChildItem</code></b><b>:</b> Lists items in the current directory.
+2. <b><code>-Force</code></b><b>:</b> Includes hidden/system items that normal enumeration may omit; it does not bypass access controls.
+3. <b><code>-File</code></b><b>:</b> Returns files only, excluding directories.
+4. <b><code>-Filter "*.exe"</code></b><b>:</b> Filters by filename pattern at the provider level; it does not validate whether a file is safe.
+5. <b><code>-Path C:\Windows -Force</code></b><b>:</b> Lists entries in the Windows folder, including hidden/system entries where access permits.
+
+<b>Expected output:</b> File-system objects with names, paths, timestamps and other properties.
+
+<b>Next:</b> Pipe results to <code>Select-Object</code> for the fields needed, then inspect suspicious candidates with signature/hash and ACL checks.
+
+<b>If no output/access denied:</b> Confirm current directory/path, filter spelling and permissions. Use <code>-LiteralPath</code> for paths containing wildcard characters.
 
 ### Navigate directories
 
@@ -800,7 +1201,7 @@ Set-Location ..
 Get-Location
 ```
 
-<b>What does it do?</b> Provides a quick reference for navigate directories; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> These commands change or display the current directory. Relative paths resolve from the current location; absolute paths identify the destination. Confirm with <code>Get-Location</code> or <code>cd</code> before a file operation. A wrong working directory can make later commands inspect or modify the wrong files.
 
 ### Useful aliases
 
@@ -825,7 +1226,18 @@ dir C:\Users /a:d /b
 dir C:\Lab /a
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>mkdir C:\Lab</code></b><b>:</b> Creates the lab folder if it does not already exist.
+2. <b><code>dir ... /b</code></b><b>:</b> Lists bare names/paths without the normal size/date header.
+3. <b><code>/a:d</code></b><b>:</b> Restricts the listing to directory entries.
+4. <b><code>dir C:\Lab /a</code></b><b>:</b> Includes entries with hidden/system attributes.
+
+<b>Expected output:</b> Directory names or paths; the <code>/a:d</code> result should contain folders only.
+
+<b>Next:</b> Use the returned path as the target for a narrower listing or permission check.
+
+<b>If empty/error:</b> Verify the path exists and remove <code>/a:d</code> or <code>/b</code> to broaden/clarify the output. Access restrictions can hide some results.
 
 ### PowerShell
 
@@ -840,7 +1252,17 @@ Get-ChildItem -Path C:\Users -Directory |
     Select-Object Name, LastWriteTime
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>New-Item</code></b><b>:</b> Creates <code>C:\Lab</code>; <code>-Force</code> allows the command to proceed when the directory already exists.
+2. <b>Executable inventory:</b> Lists <code>.exe</code> files in System32, keeps files only, selects name/size/last-write time and sorts by name.
+3. <b>User profile inventory:</b> Lists directories directly under <code>C:\Users</code> and displays their names/timestamps.
+
+<b>Expected output:</b> A directory object (or existing item), an alphabetised executable list and a profile-folder list.
+
+<b>Next:</b> Use the inventory to identify a specific binary/profile for deeper review; verify publisher, version, hash and ACL rather than judging by filename.
+
+<b>If no output:</b> Check the target path, access rights and whether the directory exists. Use a narrower approved path if output is excessive.
 
 ## 8. Practical lab 2 — hidden-file attributes
 
@@ -855,7 +1277,17 @@ attrib +H +S C:\Lab\hidden-test.txt
 attrib C:\Lab\hidden-test.txt
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Create:</b> Makes the lab folder and a harmless text file.
+2. <b><code>attrib +H +S</code></b><b>:</b> Adds the Hidden and System file attributes. These affect normal visibility; they do not encrypt or protect the file.
+3. <b><code>attrib</code></b><b>:</b> Reads back the file's current attributes so you can verify the change.
+
+<b>Expected output:</b> The file should show <code>H</code> and <code>S</code> attributes.
+
+<b>Next:</b> Compare a normal <code>dir</code> listing with <code>dir /a</code> to see the visibility difference. Then remove the attributes in the cleanup step.
+
+<b>If attributes do not change:</b> Check the path, file existence and permission to modify attributes.
 
 ### Find hidden files with CMD
 
@@ -863,9 +1295,20 @@ attrib C:\Lab\hidden-test.txt
 dir C:\Lab /a:h /s /b
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
 
-### Find hidden files with PowerShell
+- <code>dir</code> enumerates the target folder.
+- <code>/a:h</code> selects entries carrying the Hidden attribute.
+- <code>/s</code> searches subdirectories recursively.
+- <code>/b</code> prints bare paths, making results easier to pipe into another command.
+
+<b>Expected output:</b> Full paths for hidden entries beneath <code>C:\Lab</code>; no output means no matching hidden entries were found or the path could not be read.
+
+<b>Next:</b> Inspect each result with <code>attrib</code>, <code>Get-Item -Force</code> and <code>icacls</code>. Hidden status alone is not suspicious.
+
+<b>If empty:</b> Confirm the file was marked hidden, the path is correct and the command is running against the same lab directory.
+
+### Clean up the hidden-file lab
 
 ```powershell
 Get-ChildItem -Path C:\Lab -Recurse -Force -ErrorAction SilentlyContinue |
@@ -873,7 +1316,7 @@ Get-ChildItem -Path C:\Lab -Recurse -Force -ErrorAction SilentlyContinue |
     Select-Object FullName, Attributes, LastWriteTime
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> Recursively lists items under <code>C:\Lab</code>, includes hidden items, filters for the Hidden file attribute and displays their paths and metadata.
 
 ### Restore and clean up
 
@@ -883,7 +1326,17 @@ del C:\Lab\hidden-test.txt
 rmdir C:\Lab
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>attrib -H -S</code></b><b>:</b> Removes Hidden and System attributes so the file is visible in a normal listing.
+2. <b><code>del</code></b><b>:</b> Deletes the test file.
+3. <b><code>rmdir</code></b><b>:</b> Removes the now-empty lab folder. It fails if other items remain.
+
+<b>Expected output:</b> The attributes are cleared, the file is deleted and the empty folder is removed.
+
+<b>Next:</b> Verify cleanup with <code>dir C:\Lab</code> and <code>if exist C:\Lab ...</code> before ending the lab.
+
+<b>If folder removal fails:</b> List contents and remove only the lab-created test items. Do not use recursive deletion as a shortcut.
 
 ## 9. Windows editions — quick reference
 
@@ -928,11 +1381,11 @@ It supports Windows ACLs and other features needed for permissions, auditing and
 - Practise file operations inside a dedicated lab directory.
 
 <b>Next:</b> Module 02 — Windows File System Deep Dive.
+
 </details>
 
 <details>
 <summary>MODULE 02 — WINDOWS FILE SYSTEM DEEP DIVE</summary>
-
 
 <b>Use cases:</b> Understand NTFS, inspect ownership and ACLs, assess effective file access and identify alternate data streams for forensic review.
 
@@ -976,7 +1429,7 @@ NTFS Volume
 └─ $Secure        ← Security descriptors 
 ```
 
-<b>What does it do?</b> Provides a visual reference for master file table mft, showing the main components or relationships.
+<b>How to read the diagram:</b> NTFS stores file-system metadata in MFT records. A record can contain file-name, standard-information, data and other attributes; large data may be stored in separate clusters or extension records. Correlate MFT metadata with USN Journal, logs and other timestamps; a timestamp alone does not prove user activity.
 
 ### Security Context
 
@@ -1003,7 +1456,7 @@ File ACL Structure:
 └────────────────────────────────────────┘
 ```
 
-<b>What does it do?</b> Provides a visual reference for file permissions acls, showing the main components or relationships.
+<b>How to read the diagram:</b> A security descriptor identifies the owner and contains a DACL (allow/deny ACEs) and possibly a SACL for auditing. Check inherited/explicit entries, group membership and deny ACEs to determine effective access. Share permissions and NTFS permissions are separate layers for network shares.
 
 ### NTFS Permission Levels
 
@@ -1174,7 +1627,13 @@ icacls C:\FolderName /grant "john.doe:(OI)(CI)(F)"
 REM OI = Object Inherit, CI = Container Inherit
 ```
 
-<b>What does it do?</b> Inspects or changes NTFS access-control entries. Review the target path and principal carefully; test permission changes on a lab folder and restore them afterward.
+<b>What does it do?</b> <b>Process:</b> The command reads the security descriptor attached to the target file/folder or changes selected ACL entries. A displayed ACE identifies a principal and granted/denied rights; inheritance can add permissions from parent folders.
+
+<b>Expected output:</b> Owner, access rules, principal SID/name, rights and inheritance flags. The output is not automatically the effective access result for every user.
+
+<b>Next:</b> Check parent folders, nested group membership, deny ACEs and (for SMB) share permissions as a separate layer. Validate whether the principal can actually write/modify the target used by a privileged process.
+
+<b>If access is denied:</b> Record the denial and current identity; do not bypass it. Use an approved elevated review account if the assessment scope permits.
 
 ```powershell
 # Get ACL
@@ -1192,7 +1651,13 @@ $acl.AddAccessRule($rule)
 Set-Acl C:\folder $acl
 ```
 
-<b>What does it do?</b> Inspects or changes NTFS access-control entries. Review the target path and principal carefully; test permission changes on a lab folder and restore them afterward.
+<b>What does it do?</b> <b>Process:</b> The command reads the security descriptor attached to the target file/folder or changes selected ACL entries. A displayed ACE identifies a principal and granted/denied rights; inheritance can add permissions from parent folders.
+
+<b>Expected output:</b> Owner, access rules, principal SID/name, rights and inheritance flags. The output is not automatically the effective access result for every user.
+
+<b>Next:</b> Check parent folders, nested group membership, deny ACEs and (for SMB) share permissions as a separate layer. Validate whether the principal can actually write/modify the target used by a privileged process.
+
+<b>If access is denied:</b> Record the denial and current identity; do not bypass it. Use an approved elevated review account if the assessment scope permits.
 
 ---
 
@@ -1223,7 +1688,13 @@ REM For analysis, enumerate the stream, extract it to a controlled lab file,
 REM then inspect the extracted file safely without executing it.
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> <b>Process:</b> NTFS supports named data streams in addition to a file's default unnamed data stream. The commands enumerate stream names, read a selected stream or create/remove a stream in a lab. The file's ordinary size/listing may not make named-stream content obvious.
+
+<b>Expected output:</b> A stream name (often <code>:$DATA</code> for the default stream), size and/or stream content. Not every file has additional named streams.
+
+<b>Next:</b> Record the file path, stream name, size, hash and timestamps; identify the process/user that created it and inspect content safely. Correlate with Sysmon file events if configured.
+
+<b>If none are listed:</b> That can be normal. Confirm the volume is NTFS and the exact path. Do not assume ADS is malicious or executable solely because it exists.
 
 ```powershell
 # Write to ADS using PowerShell
@@ -1233,7 +1704,13 @@ REM then inspect the extracted file safely without executing it.
 Get-Content -Path C:\file.txt -Stream hidden_data
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> <b>Process:</b> NTFS supports named data streams in addition to a file's default unnamed data stream. The commands enumerate stream names, read a selected stream or create/remove a stream in a lab. The file's ordinary size/listing may not make named-stream content obvious.
+
+<b>Expected output:</b> A stream name (often <code>:$DATA</code> for the default stream), size and/or stream content. Not every file has additional named streams.
+
+<b>Next:</b> Record the file path, stream name, size, hash and timestamps; identify the process/user that created it and inspect content safely. Correlate with Sysmon file events if configured.
+
+<b>If none are listed:</b> That can be normal. Confirm the volume is NTFS and the exact path. Do not assume ADS is malicious or executable solely because it exists.
 
 ### Blue Team: Detect ADS
 
@@ -1246,7 +1723,13 @@ REM List streams with more detail
 streams.exe -s C:\  (Sysinternals Streams tool)
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> <b>Process:</b> NTFS supports named data streams in addition to a file's default unnamed data stream. The commands enumerate stream names, read a selected stream or create/remove a stream in a lab. The file's ordinary size/listing may not make named-stream content obvious.
+
+<b>Expected output:</b> A stream name (often <code>:$DATA</code> for the default stream), size and/or stream content. Not every file has additional named streams.
+
+<b>Next:</b> Record the file path, stream name, size, hash and timestamps; identify the process/user that created it and inspect content safely. Correlate with Sysmon file events if configured.
+
+<b>If none are listed:</b> That can be normal. Confirm the volume is NTFS and the exact path. Do not assume ADS is malicious or executable solely because it exists.
 
 ```powershell
 # Detect ADS on all files in a directory
@@ -1260,7 +1743,13 @@ Get-ChildItem C:\ -Recurse -Force -ErrorAction SilentlyContinue |
   } | Where-Object {$_ -ne $null} | Format-Table
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> <b>Process:</b> NTFS supports named data streams in addition to a file's default unnamed data stream. The commands enumerate stream names, read a selected stream or create/remove a stream in a lab. The file's ordinary size/listing may not make named-stream content obvious.
+
+<b>Expected output:</b> A stream name (often <code>:$DATA</code> for the default stream), size and/or stream content. Not every file has additional named streams.
+
+<b>Next:</b> Record the file path, stream name, size, hash and timestamps; identify the process/user that created it and inspect content safely. Correlate with Sysmon file events if configured.
+
+<b>If none are listed:</b> That can be normal. Confirm the volume is NTFS and the exact path. Do not assume ADS is malicious or executable solely because it exists.
 
 ---
 
@@ -1283,7 +1772,13 @@ REM Verify
 icacls C:\PermTest\secret.txt
 ```
 
-<b>What does it do?</b> Inspects or changes NTFS access-control entries. Review the target path and principal carefully; test permission changes on a lab folder and restore them afterward.
+<b>What does it do?</b> <b>Process:</b> The command reads the security descriptor attached to the target file/folder or changes selected ACL entries. A displayed ACE identifies a principal and granted/denied rights; inheritance can add permissions from parent folders.
+
+<b>Expected output:</b> Owner, access rules, principal SID/name, rights and inheritance flags. The output is not automatically the effective access result for every user.
+
+<b>Next:</b> Check parent folders, nested group membership, deny ACEs and (for SMB) share permissions as a separate layer. Validate whether the principal can actually write/modify the target used by a privileged process.
+
+<b>If access is denied:</b> Record the denial and current identity; do not bypass it. Use an approved elevated review account if the assessment scope permits.
 
 ---
 
@@ -1307,7 +1802,13 @@ dir /R C:\Temp\readme.txt
 REM Shows: :payload:$DATA  25 bytes (FOUND!)
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>What does it do?</b> <b>Process:</b> NTFS supports named data streams in addition to a file's default unnamed data stream. The commands enumerate stream names, read a selected stream or create/remove a stream in a lab. The file's ordinary size/listing may not make named-stream content obvious.
+
+<b>Expected output:</b> A stream name (often <code>:$DATA</code> for the default stream), size and/or stream content. Not every file has additional named streams.
+
+<b>Next:</b> Record the file path, stream name, size, hash and timestamps; identify the process/user that created it and inspect content safely. Correlate with Sysmon file events if configured.
+
+<b>If none are listed:</b> That can be normal. Confirm the volume is NTFS and the exact path. Do not assume ADS is malicious or executable solely because it exists.
 
 ### Blue Team Detection Script
 
@@ -1337,7 +1838,13 @@ function Find-AlternateDataStreams {
 Find-AlternateDataStreams -Path "C:\Temp" | Format-Table
 ```
 
-<b>What does it do?</b> Creates, reads or enumerates NTFS alternate data streams. ADS can store data outside the default stream; investigate unexpected streams without assuming they are executable or malicious.
+<b>Detailed walkthrough</b>
+
+1. <b>NTFS streams:</b> A file can have its normal unnamed data stream plus additional named data streams (ADS). Ordinary directory listings may not show named-stream names.
+2. <b>Enumeration:</b> The function recursively visits items under the supplied path, requests stream metadata with <code>Get-Item -Stream *</code> and filters out the default <code>:$DATA</code> stream. It reports stream name, path and size; it does not read, create or delete stream content.
+3. <b>Expected output:</b> Rows for additional named streams. Files with no ADS produce no row.
+4. <b>Next:</b> Record path/name/size and hash the host file. If content review is authorised, acquire it safely and preserve chain-of-custody details.
+5. <b>If none are listed:</b> That can be normal. Confirm the volume is NTFS, the path is correct and access was not suppressed. Do not assume ADS is malicious or executable solely because it exists.
 
 ---
 
@@ -1366,11 +1873,11 @@ Find-AlternateDataStreams -Path "C:\Temp" | Format-Table
 - Always audit file permissions on sensitive directories
 
 > ➡️ <b>Next Module:</b> Processes, Services & Memory
+
 </details>
 
 <details>
 <summary>MODULE 03 — PROCESSES, SERVICES & MEMORY</summary>
-
 
 <b>Use cases:</b> Inventory running processes and services, trace parent-child relationships, inspect service configuration and recognise suspicious process behaviour.
 
@@ -1399,7 +1906,9 @@ Process
 └─ DLLs                  ← Libraries loaded into memory
 ```
 
-<b>What does it do?</b> Provides a visual reference for process anatomy, showing the main components or relationships.
+<b>How to read the diagram</b>
+
+The process is the running program container; its threads execute instructions, its virtual address space holds mapped code/data, handles reference operating-system objects, and the access token defines its security context. During investigation, connect PID/parent PID to token/user, executable path, loaded modules, handles and network activity. A process name alone is not enough to identify behaviour.
 
 ---
 
@@ -1419,7 +1928,13 @@ taskkill /IM chrome.exe /F     REM Force kill by name
 taskkill /F /T /IM malware.exe REM Kill process tree
 ```
 
-<b>What does it do?</b> Enumerates processes and demonstrates stopping a selected process. Force-termination can interrupt work; use a disposable test process.
+<b>What does it do?</b> <b>Process:</b> The first command resolves the process and returns its PID, owner/path or other requested fields. A stop/kill command sends a termination request; a force switch can end the process without allowing normal cleanup.
+
+<b>Expected output:</b> Process metadata, then a success message or access-denied/process-not-found error. The process may respawn if a service, task or watchdog restarts it.
+
+<b>Next:</b> Before stopping a real process, identify its owner, parent, service, network activity and business purpose. Preserve volatile evidence and coordinate with the incident owner.
+
+<b>If termination fails:</b> Check privilege, protected-process status, PID reuse and whether the process has already exited. Do not repeatedly kill a process without identifying its restart mechanism.
 
 ```powershell
 # List processes
@@ -1439,7 +1954,13 @@ Stop-Process -Id 1234 -Force
 Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name
 ```
 
-<b>What does it do?</b> Enumerates processes and demonstrates stopping a selected process. Force-termination can interrupt work; use a disposable test process.
+<b>What does it do?</b> <b>Process:</b> The first command resolves the process and returns its PID, owner/path or other requested fields. A stop/kill command sends a termination request; a force switch can end the process without allowing normal cleanup.
+
+<b>Expected output:</b> Process metadata, then a success message or access-denied/process-not-found error. The process may respawn if a service, task or watchdog restarts it.
+
+<b>Next:</b> Before stopping a real process, identify its owner, parent, service, network activity and business purpose. Preserve volatile evidence and coordinate with the incident owner.
+
+<b>If termination fails:</b> Check privilege, protected-process status, PID reuse and whether the process has already exited. Do not repeatedly kill a process without identifying its restart mechanism.
 
 ---
 
@@ -1464,7 +1985,13 @@ REM Query via tasklist
 tasklist /SVC
 ```
 
-<b>What does it do?</b> Inspects or changes Windows service configuration and state. Start, stop, create and delete operations modify the host; use a clearly identified lab service.
+<b>Detailed walkthrough</b>
+
+- <b>Query:</b> Reads the Service Control Manager database for service name, state, start mode, executable path and run-as identity.
+- <b>State change:</b> Start/stop sends a control request to the service; create/delete/configuration commands alter the host and usually require administrative rights.
+- <b>Expected output:</b> Service state/configuration or a success/error status. A service can host multiple processes or share a process with other services.
+- <b>Next:</b> Map service name → PID → executable path → service account → service DACL → binary and parent-directory ACLs → dependencies and logs.
+- <b>If not found/access denied:</b> Check exact service name (not display name), permissions and whether the service is installed. Do not treat the inability to query as proof of a weak service.
 
 ```powershell
 # Service management
@@ -1481,7 +2008,13 @@ Get-CimInstance Win32_Service |
   Where-Object {$_.PathName -like "*Temp*" -or $_.PathName -like "*AppData*"}
 ```
 
-<b>What does it do?</b> Inspects or changes Windows service configuration and state. Start, stop, create and delete operations modify the host; use a clearly identified lab service.
+<b>Detailed walkthrough</b>
+
+- <b>Query:</b> Reads the Service Control Manager database for service name, state, start mode, executable path and run-as identity.
+- <b>State change:</b> Start/stop sends a control request to the service; create/delete/configuration commands alter the host and usually require administrative rights.
+- <b>Expected output:</b> Service state/configuration or a success/error status. A service can host multiple processes or share a process with other services.
+- <b>Next:</b> Map service name → PID → executable path → service account → service DACL → binary and parent-directory ACLs → dependencies and logs.
+- <b>If not found/access denied:</b> Check exact service name (not display name), permissions and whether the service is installed. Do not treat the inability to query as proof of a weak service.
 
 ---
 
@@ -1511,7 +2044,12 @@ $processes | ForEach-Object {
 } | Format-Table
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ### Suspicious Process Indicators
 
@@ -1525,7 +2063,7 @@ Red Flags to Investigate:
 ✔ Process with no description or company name 
 ```
 
-<b>What does it do?</b> Provides a quick reference for suspicious process indicators; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Treat each indicator as a reason to investigate, not proof of malware. Collect full path, command line, parent PID/process, user, integrity level, signature/hash, loaded modules and network connections. Compare with a known-good baseline and correlate process-creation events before classifying it.
 
 ---
 
@@ -1557,7 +2095,12 @@ function Get-SuspiciousProcesses {
 Get-SuspiciousProcesses
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -1588,7 +2131,13 @@ function Invoke-ServiceSecurityAudit {
 Invoke-ServiceSecurityAudit
 ```
 
-<b>What does it do?</b> Lists services and inspects their state, startup mode, executable path and run-as account.
+<b>What does it do?</b> <b>Process:</b> Windows queries the Service Control Manager for installed service records and selected configuration fields.
+
+<b>Expected output:</b> Service name/display name, state, start mode, binary path and service account. Shared-process services can have the same PID; not every service has a separate executable.
+
+<b>Next:</b> For an unusual service, verify publisher/version, map service to PID, inspect service DACL, binary/parent-folder ACL, dependencies and recent installation/state-change events.
+
+<b>If a service is missing:</b> Confirm the exact service name and host; the service may be disabled, removed or not installed on that Windows edition.
 
 ---
 
@@ -1617,11 +2166,11 @@ Invoke-ServiceSecurityAudit
 - Always investigate processes in non-standard locations (Temp, AppData)
 
 > ➡️ <b>Next Module:</b> Windows Registry
+
 </details>
 
 <details>
 <summary>MODULE 04 — WINDOWS REGISTRY</summary>
-
 
 <b>Use cases:</b> Query registry hives and values, understand application configuration, inspect startup locations and investigate registry-based persistence indicators.
 
@@ -1661,7 +2210,7 @@ REGISTRY ROOT
     └─ Current hardware profile
 ```
 
-<b>What does it do?</b> Provides a visual reference for registry structure, showing the main components or relationships.
+<b>How to read the diagram:</b> Hives are registry data stores; keys form the hierarchy; values store named data with a registry type. Identify whether a setting is under HKLM (machine-wide), HKCU (current user), HKU (loaded user hives), HKCR (class registration view) or HKCC (current hardware profile). Confirm the correct hive and registry view.
 
 ### Security Significance
 
@@ -1697,7 +2246,13 @@ reg export HKLM C:\full_backup.reg
 reg import C:\registry_restore.reg
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ```powershell
 # Query registry
@@ -1720,7 +2275,13 @@ Get-ItemProperty -Path "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
   Select * -ExcludeProperty PS*
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -1746,7 +2307,7 @@ HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
   (Userinit, Shell values)
 ```
 
-<b>What does it do?</b> Provides a quick reference for run keys most common persistence; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Run/RunOnce values are registry-based logon/startup locations. Determine whether the value is under the current-user or machine hive, record its exact data/command, identify the referenced file and inspect who can modify the key or file. Validate publisher, hash and deployment owner before changing it.
 
 ### Winlogon Hijack (Advanced Persistence)
 
@@ -1763,7 +2324,13 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" ^
 REM Now backdoor runs at every login!
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -1786,7 +2353,13 @@ REM Cleanup!
 reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "WindowsUpdate" /f
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -1833,7 +2406,13 @@ function Find-RegistryPersistence {
 Find-RegistryPersistence
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -1862,11 +2441,11 @@ Find-RegistryPersistence
 - <code>reg export</code> before any changes; <code>Get-ItemProperty</code> for PowerShell inspection
 
 > ➡️ <b>Next Module:</b> Users, Groups & Privileges
+
 </details>
 
 <details>
 <summary>MODULE 05 — USERS, GROUPS & PRIVILEGES</summary>
-
 
 <b>Use cases:</b> Audit local accounts and groups, identify administrative context, understand UAC and inspect assigned user rights.
 
@@ -1920,7 +2499,13 @@ whoami /groups        REM My groups
 whoami /priv          REM My privileges
 ```
 
-<b>What does it do?</b> Audits local identities and demonstrates account or group changes. Creating, deleting or adding an administrator is a privileged change; use a lab account and remove it during cleanup.
+<b>What does it do?</b> <b>Process:</b> Read-only commands enumerate local users/groups and membership. Account-management commands create, disable, delete or change group membership in the local Security Accounts Manager database.
+
+<b>Expected output:</b> Account names, enabled/disabled state, group membership and command success/error. Domain accounts and domain group membership require separate AD queries.
+
+<b>Next:</b> Compare privileged membership with the approved baseline; verify owner, purpose, last logon and account status. Correlate account/group changes with Security events such as 4720/4722/4726/4732 when auditing is enabled.
+
+<b>If a command fails:</b> Check whether the target is local or domain-based, whether the account exists and whether the current token has required rights. Use a dedicated lab account for write operations and remove it only after preserving evidence.
 
 ```powershell
 # User management
@@ -1937,7 +2522,13 @@ Get-LocalGroupMember -Group "Administrators"
 Add-LocalGroupMember -Group "Administrators" -Member "testuser"
 ```
 
-<b>What does it do?</b> Audits local identities and demonstrates account or group changes. Creating, deleting or adding an administrator is a privileged change; use a lab account and remove it during cleanup.
+<b>What does it do?</b> <b>Process:</b> Read-only commands enumerate local users/groups and membership. Account-management commands create, disable, delete or change group membership in the local Security Accounts Manager database.
+
+<b>Expected output:</b> Account names, enabled/disabled state, group membership and command success/error. Domain accounts and domain group membership require separate AD queries.
+
+<b>Next:</b> Compare privileged membership with the approved baseline; verify owner, purpose, last logon and account status. Correlate account/group changes with Security events such as 4720/4722/4726/4732 when auditing is enabled.
+
+<b>If a command fails:</b> Check whether the target is local or domain-based, whether the account exists and whether the current token has required rights. Use a dedicated lab account for write operations and remove it only after preserving evidence.
 
 ---
 
@@ -1956,7 +2547,7 @@ UAC Prompt Flow:
   [Action runs]  [Access Denied]
 ```
 
-<b>What does it do?</b> Provides a visual reference for user account control uac, showing the main components or relationships.
+<b>How to read the diagram:</b> UAC commonly runs an administrator's desktop apps with a filtered token and uses consent/credential prompts for elevation. Compare current token, integrity level and enabled groups before assuming administrative rights. UAC is not a boundary that protects a system from an administrator who approves elevation.
 
 ### UAC Bypass (Red Team concept — for awareness)
 
@@ -1982,7 +2573,13 @@ REM 5 = Prompt for consent for non-Windows binaries (default)
 REM EnableLUA=0 disables UAC; do not use on a normal workstation.
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -2032,7 +2629,13 @@ function Invoke-UserSecurityAudit {
 Invoke-UserSecurityAudit
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ---
 
@@ -2052,7 +2655,13 @@ net localgroup Administrators
 net user | findstr svc 
 ```
 
-<b>What does it do?</b> Audits local identities and demonstrates account or group changes. Creating, deleting or adding an administrator is a privileged change; use a lab account and remove it during cleanup.
+<b>What does it do?</b> <b>Process:</b> Read-only commands enumerate local users/groups and membership. Account-management commands create, disable, delete or change group membership in the local Security Accounts Manager database.
+
+<b>Expected output:</b> Account names, enabled/disabled state, group membership and command success/error. Domain accounts and domain group membership require separate AD queries.
+
+<b>Next:</b> Compare privileged membership with the approved baseline; verify owner, purpose, last logon and account status. Correlate account/group changes with Security events such as 4720/4722/4726/4732 when auditing is enabled.
+
+<b>If a command fails:</b> Check whether the target is local or domain-based, whether the account exists and whether the current token has required rights. Use a dedicated lab account for write operations and remove it only after preserving evidence.
 
 ```powershell
 # Blue Team: Find recently created accounts
@@ -2064,7 +2673,13 @@ Get-LocalUser | Where-Object {
   Format-Table
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ---
 
@@ -2095,11 +2710,11 @@ Get-LocalUser | Where-Object {
 - An account with no recorded logon is not automatically malicious; investigate its owner, purpose, status and creation history.
 
 > ➡️ <b>Next Module:</b> Networking Fundamentals in Windows
+
 </details>
 
 <details>
 <summary>MODULE 06 — NETWORKING FUNDAMENTALS IN WINDOWS</summary>
-
 
 <b>Use cases:</b> Inspect IP configuration, DNS, routes, ARP, listening ports and active connections during host enumeration.
 
@@ -2147,7 +2762,15 @@ nslookup google.com             REM DNS lookup
 nslookup -type=MX google.com    REM Mail records
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ```powershell
 # Network information
@@ -2177,7 +2800,15 @@ Get-NetTCPConnection | ForEach-Object {
 } | Sort-Object State | Format-Table
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ---
 
@@ -2222,7 +2853,13 @@ function Find-SuspiciousConnections {
 Find-SuspiciousConnections
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
@@ -2235,7 +2872,13 @@ REM Then look up the PID:
 tasklist /FI "PID eq [PID_from_above]"
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ```powershell
 # Match listening ports to processes
@@ -2251,7 +2894,13 @@ Get-NetTCPConnection -State Listen |
   } | Sort-Object Port | Format-Table
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
@@ -2276,11 +2925,11 @@ Get-NetTCPConnection -State Listen |
 - DNS cache (<code>Get-DnsClientCache</code>) reveals recently resolved domains
 
 > ➡️ <b>Next Module:</b> Advanced Networking & Troubleshooting
+
 </details>
 
 <details>
 <summary>MODULE 07 — ADVANCED NETWORKING & TROUBLESHOOTING</summary>
-
 
 ## 1. Learning objectives
 
@@ -2304,7 +2953,13 @@ netsh advfirewall show allprofiles
 netsh advfirewall firewall show rule name=all
 ```
 
-<b>What does it do?</b> Displays Windows Firewall profiles or rules so you can review enabled policy, direction and action.
+<b>Detailed walkthrough</b>
+
+1. The command reads the effective firewall profile/rule configuration; it does not prove that a remote port is reachable from every network location.
+2. Review profile (Domain/Private/Public), direction (Inbound/Outbound), action (Allow/Block), enabled state, protocol, local/remote port, program/service and remote address scope.
+3. <b>Expected output:</b> Rule names and policy fields. A broad allow rule may be narrowed by profile, address, interface or service conditions.
+4. <b>Next:</b> For an open local listener, map port → PID/process → service, then match the applicable firewall rule. Test from an authorised remote vantage point if you need to confirm reachability.
+5. <b>If a rule is missing:</b> Check effective policy, Group Policy/MDM management, profile state and whether another rule or upstream firewall changes the result. Do not disable the firewall as a shortcut.
 
 ### Inspect enabled rules with PowerShell
 
@@ -2313,7 +2968,13 @@ Get-NetFirewallRule -Enabled True |
     Select-Object DisplayName, Direction, Action, Profile
 ```
 
-<b>What does it do?</b> Displays Windows Firewall profiles or rules so you can review enabled policy, direction and action.
+<b>Detailed walkthrough</b>
+
+1. The command reads the effective firewall profile/rule configuration; it does not prove that a remote port is reachable from every network location.
+2. Review profile (Domain/Private/Public), direction (Inbound/Outbound), action (Allow/Block), enabled state, protocol, local/remote port, program/service and remote address scope.
+3. <b>Expected output:</b> Rule names and policy fields. A broad allow rule may be narrowed by profile, address, interface or service conditions.
+4. <b>Next:</b> For an open local listener, map port → PID/process → service, then match the applicable firewall rule. Test from an authorised remote vantage point if you need to confirm reachability.
+5. <b>If a rule is missing:</b> Check effective policy, Group Policy/MDM management, profile state and whether another rule or upstream firewall changes the result. Do not disable the firewall as a shortcut.
 
 ### Inspect inbound allow rules and their ports
 
@@ -2331,7 +2992,13 @@ Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True |
     } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Displays Windows Firewall profiles or rules so you can review enabled policy, direction and action.
+<b>Detailed walkthrough</b>
+
+1. The command reads the effective firewall profile/rule configuration; it does not prove that a remote port is reachable from every network location.
+2. Review profile (Domain/Private/Public), direction (Inbound/Outbound), action (Allow/Block), enabled state, protocol, local/remote port, program/service and remote address scope.
+3. <b>Expected output:</b> Rule names and policy fields. A broad allow rule may be narrowed by profile, address, interface or service conditions.
+4. <b>Next:</b> For an open local listener, map port → PID/process → service, then match the applicable firewall rule. Test from an authorised remote vantage point if you need to confirm reachability.
+5. <b>If a rule is missing:</b> Check effective policy, Group Policy/MDM management, profile state and whether another rule or upstream firewall changes the result. Do not disable the firewall as a shortcut.
 
 ### Create and remove a lab firewall rule
 
@@ -2341,7 +3008,13 @@ netsh advfirewall firewall show rule name="Lab-Allow-8080"
 netsh advfirewall firewall delete rule name="Lab-Allow-8080"
 ```
 
-<b>What does it do?</b> Creates or removes a Windows Firewall rule. This changes network policy; use a disposable lab VM, verify the rule and remove it after testing.
+<b>What does it do?</b> <b>Process:</b> The command adds or removes a rule in Windows Defender Firewall policy. Rule scope can include direction, action, protocol, local/remote ports, program/service, profile and remote addresses.
+
+<b>Expected output:</b> Rule creation/deletion status; query the rule afterward to confirm the effective stored configuration. A rule's existence does not prove traffic is permitted—another block rule, profile, upstream firewall or routing condition may affect the result.
+
+<b>Next:</b> Check the active firewall profile and rule filters, then test only the intended source/destination/port from an authorised host. Export or record the original policy before a lab change.
+
+<b>If traffic still fails:</b> Check service state, listener binding, address family, route, profile, rule precedence and upstream controls. Do not disable all firewall profiles.
 
 ### Add and remove a blocking rule with PowerShell
 
@@ -2351,7 +3024,13 @@ Get-NetFirewallRule -DisplayName "Lab-Block-Test-IP"
 Remove-NetFirewallRule -DisplayName "Lab-Block-Test-IP"
 ```
 
-<b>What does it do?</b> Creates or removes a Windows Firewall rule. This changes network policy; use a disposable lab VM, verify the rule and remove it after testing.
+<b>What does it do?</b> <b>Process:</b> The command adds or removes a rule in Windows Defender Firewall policy. Rule scope can include direction, action, protocol, local/remote ports, program/service, profile and remote addresses.
+
+<b>Expected output:</b> Rule creation/deletion status; query the rule afterward to confirm the effective stored configuration. A rule's existence does not prove traffic is permitted—another block rule, profile, upstream firewall or routing condition may affect the result.
+
+<b>Next:</b> Check the active firewall profile and rule filters, then test only the intended source/destination/port from an authorised host. Export or record the original policy before a lab change.
+
+<b>If traffic still fails:</b> Check service state, listener binding, address family, route, profile, rule precedence and upstream controls. Do not disable all firewall profiles.
 
 <b>Important:</b> Do not disable all firewall profiles as a troubleshooting shortcut. If a lab requires a policy change, change only the specific test rule and restore the original configuration afterward.
 
@@ -2370,7 +3049,15 @@ nslookup -type=NS example.com
 nslookup example.com 8.8.8.8
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ### Inspect and refresh the DNS client cache
 
@@ -2379,7 +3066,15 @@ ipconfig /displaydns
 ipconfig /flushdns
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ### Query DNS with PowerShell
 
@@ -2390,7 +3085,15 @@ Get-DnsClientCache |
     Select-Object Entry, RecordName, Type, Data, TimeToLive
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ### Triage unusual DNS cache entries
 
@@ -2407,7 +3110,15 @@ Get-DnsClientCache | ForEach-Object {
 } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Queries DNS records or inspects the local DNS cache. Unusual names are investigation leads, not proof of tunnelling or compromise.
+<b>Detailed walkthrough</b>
+
+- <b>DNS query:</b> Windows asks the configured resolver for the requested record type (A, AAAA, MX, TXT, NS, etc.). The answer may be cached and can vary by resolver and time.
+- <b>DNS cache inspection:</b> Reads recently cached name/record data on this endpoint; it is not a complete history of all DNS requests.
+- <b>Expected output:</b> Query name, record type, answer/data and TTL, or an NXDOMAIN/timeout/other resolver error.
+- <b>Next:</b> Compare the answer with the expected resolver and domain context; correlate unusual names with the process that made the request and network telemetry.
+- <b>If no result:</b> Check DNS server configuration, suffix/search list, record type, cache expiry, VPN and resolver reachability. Try <code>Resolve-DnsName</code> or <code>nslookup</code> against the approved resolver.
+
+Long names, TXT records or high query counts are leads only; correlate before calling it tunnelling.
 
 ### DNS tunnelling — what to investigate
 
@@ -2432,7 +3143,13 @@ route print
 route print -4
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ### Inspect interfaces
 
@@ -2441,7 +3158,13 @@ netsh interface ipv4 show interfaces
 ipconfig /all
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ### Add and remove a test route
 
@@ -2451,7 +3174,13 @@ route print -4
 route delete 10.10.10.0
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ## 5. Portproxy awareness
 
@@ -2462,17 +3191,29 @@ netsh interface portproxy show all
 netsh interface portproxy show v4tov4
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ```shell
 netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=8080
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 <b>Investigation:</b> Correlate portproxy entries with listening sockets, firewall rules, process telemetry and change records. A configured proxy alone does not prove malicious activity.
 
-## 5. Saved Wi-Fi profiles and credential exposure
+## 6. Saved Wi-Fi profiles and credential exposure
 
 Windows can store wireless network profiles. On a system you own or are authorised to assess, an elevated terminal may display a saved profile's key material.
 
@@ -2482,7 +3223,13 @@ Windows can store wireless network profiles. On a system you own or are authoris
 netsh wlan show profiles
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ### Inspect a specific saved profile
 
@@ -2491,11 +3238,17 @@ netsh wlan show profile name="WiFiName"
 netsh wlan show profile name="WiFiName" key=clear
 ```
 
-<b>What does it do?</b> Displays a saved wireless profile and may reveal its stored key. Treat the output as sensitive credentials and only inspect systems you are authorised to assess.
+<b>What does it do?</b> <b>Process:</b> The command queries WLAN AutoConfig for saved wireless profile metadata. A command that explicitly requests a key may reveal the stored pre-shared key if the current account is permitted to read it.
+
+<b>Expected output:</b> SSID/profile name, authentication/cipher settings and (only when explicitly requested and authorised) key material.
+
+<b>Next:</b> For a security audit, prefer reviewing profile names, authentication mode and enterprise configuration. If key exposure is confirmed, do not paste the key into notes; notify the owner and rotate it through the approved process.
+
+<b>If no profile appears:</b> Check whether the host has WLAN capability, whether a profile is saved for another user and whether the current account has permission.
 
 <b>Security note:</b> Treat the output as sensitive credentials. Do not run this against another person's device or collect passwords without explicit authorisation. Avoid copying the key into notes, screenshots or reports.
 
-## 6. Active connections and possible C2 investigation
+## 7. Active connections and possible C2 investigation
 
 Command and Control (C2) is communication between a compromised system and infrastructure controlled by an operator. A process making an external connection is not automatically malicious. Investigate the process, destination, timing, user context and related telemetry.
 
@@ -2507,7 +3260,13 @@ Get-NetTCPConnection -State Established |
     Sort-Object RemoteAddress
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ### Map connections to process names and paths
 
@@ -2527,7 +3286,13 @@ Get-NetTCPConnection -State Established | ForEach-Object {
 } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ### Investigation checklist
 
@@ -2542,7 +3307,7 @@ When a connection looks unusual, check:
 
 A suspicious process name, destination port or IP address is only a lead. Validate it with additional evidence before classifying it as C2.
 
-## 7. Practical lab — create, inspect and remove a firewall rule
+## 8. Practical lab — create, inspect and remove a firewall rule
 
 <b>Objective:</b> Observe how a firewall rule appears in Windows and practise safe cleanup.
 
@@ -2552,7 +3317,13 @@ A suspicious process name, destination port or IP address is only a lead. Valida
 New-NetFirewallRule -DisplayName "Lab-Test-Inbound-8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
 ```
 
-<b>What does it do?</b> Creates or removes a Windows Firewall rule. This changes network policy; use a disposable lab VM, verify the rule and remove it after testing.
+<b>What does it do?</b> <b>Process:</b> The command adds or removes a rule in Windows Defender Firewall policy. Rule scope can include direction, action, protocol, local/remote ports, program/service, profile and remote addresses.
+
+<b>Expected output:</b> Rule creation/deletion status; query the rule afterward to confirm the effective stored configuration. A rule's existence does not prove traffic is permitted—another block rule, profile, upstream firewall or routing condition may affect the result.
+
+<b>Next:</b> Check the active firewall profile and rule filters, then test only the intended source/destination/port from an authorised host. Export or record the original policy before a lab change.
+
+<b>If traffic still fails:</b> Check service state, listener binding, address family, route, profile, rule precedence and upstream controls. Do not disable all firewall profiles.
 
 ### Step 2 — inspect the rule
 
@@ -2561,7 +3332,13 @@ Get-NetFirewallRule -DisplayName "Lab-Test-Inbound-8080" |
     Format-List DisplayName, Enabled, Direction, Action, Profile
 ```
 
-<b>What does it do?</b> Displays Windows Firewall profiles or rules so you can review enabled policy, direction and action.
+<b>Detailed walkthrough</b>
+
+1. The command reads the effective firewall profile/rule configuration; it does not prove that a remote port is reachable from every network location.
+2. Review profile (Domain/Private/Public), direction (Inbound/Outbound), action (Allow/Block), enabled state, protocol, local/remote port, program/service and remote address scope.
+3. <b>Expected output:</b> Rule names and policy fields. A broad allow rule may be narrowed by profile, address, interface or service conditions.
+4. <b>Next:</b> For an open local listener, map port → PID/process → service, then match the applicable firewall rule. Test from an authorised remote vantage point if you need to confirm reachability.
+5. <b>If a rule is missing:</b> Check effective policy, Group Policy/MDM management, profile state and whether another rule or upstream firewall changes the result. Do not disable the firewall as a shortcut.
 
 ### Step 3 — remove the test rule
 
@@ -2570,9 +3347,15 @@ Remove-NetFirewallRule -DisplayName "Lab-Test-Inbound-8080"
 Get-NetFirewallRule -DisplayName "Lab-Test-Inbound-8080" -ErrorAction SilentlyContinue
 ```
 
-<b>What does it do?</b> Creates or removes a Windows Firewall rule. This changes network policy; use a disposable lab VM, verify the rule and remove it after testing.
+<b>What does it do?</b> <b>Process:</b> The command adds or removes a rule in Windows Defender Firewall policy. Rule scope can include direction, action, protocol, local/remote ports, program/service, profile and remote addresses.
 
-## 8. Knowledge check
+<b>Expected output:</b> Rule creation/deletion status; query the rule afterward to confirm the effective stored configuration. A rule's existence does not prove traffic is permitted—another block rule, profile, upstream firewall or routing condition may affect the result.
+
+<b>Next:</b> Check the active firewall profile and rule filters, then test only the intended source/destination/port from an authorised host. Export or record the original policy before a lab change.
+
+<b>If traffic still fails:</b> Check service state, listener binding, address family, route, profile, rule precedence and upstream controls. Do not disable all firewall profiles.
+
+## 9. Knowledge check
 
 <b>Q1. Which command displays saved Wi-Fi profiles?</b>
 
@@ -2594,7 +3377,7 @@ It is a technique that carries data inside DNS queries and responses. Detection 
 
 No. It is an investigation lead. Confirm the process path, user, destination, timing and supporting telemetry.
 
-## 9. Module summary
+## 10. Module summary
 
 - Inspect firewall profiles and rules before making changes.
 - Use <code>Get-NetFirewallRule</code> and its filter cmdlets to review policy.
@@ -2606,11 +3389,11 @@ No. It is an investigation lead. Confirm the process path, user, destination, ti
 - Remove test firewall rules and restore lab settings after each exercise.
 
 <b>Next:</b> Module 08 — CMD Deep Dive.
+
 </details>
 
 <details>
 <summary>MODULE 08 — CMD DEEP DIVE — ADVANCED</summary>
-
 
 <b>Use cases:</b> Build repeatable batch workflows using variables, conditions, loops, pipes and redirection for basic security automation.
 
@@ -2638,7 +3421,13 @@ REM Environment dump (attacker technique)
 set > C:\Temp\env_dump.txt
 ```
 
-<b>What does it do?</b> Demonstrates CMD batch scripting, including variables, conditions, loops, filtering or output redirection. Use %%variable in batch files and %variable only at an interactive prompt.
+<b>What does it do?</b> <b>Process:</b> CMD parses commands in sequence. Variables are expanded with <code>%name%</code>; batch-file <code>for</code> variables use <code>%%A</code>, while an interactive prompt uses <code>%A</code>. <code>if</code> selects a branch, <code>for</code> repeats a block, pipes pass text to another command and redirection writes stdout/stderr to files.
+
+<b>Expected output:</b> Printed status/results and any files created by redirection. In a batch file, quoting and delayed expansion can affect variable values inside loops.
+
+<b>Next:</b> Run one command at a time, inspect <code>%ERRORLEVEL%</code>, then test the full script with harmless lab paths. Use <code>echo</code> to verify variable expansion before any destructive action.
+
+<b>If behaviour differs:</b> Confirm whether it is an interactive CMD prompt or <code>.bat</code>/<code>.cmd</code> file, check quoting, escaping, current directory and delayed expansion.
 
 ### Redirection and Piping
 
@@ -2655,7 +3444,19 @@ tasklist | findstr /I "malware"
 dir /S /B *.exe | findstr "Temp"
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>></code></b><b> and </b><b><code>>></code></b><b>:</b> <code>></code> creates/replaces the destination file; <code>>></code> appends to it. Be careful not to overwrite evidence or an existing report.
+2. <b><code>2>&1</code></b><b>:</b> Redirects standard error (stream 2) to the same destination as standard output (stream 1), so both are captured.
+3. <b><code>2>nul</code></b><b>:</b> Discards error messages. Use this only when suppression is intentional; during troubleshooting, keep errors visible.
+4. <b><code>|</code></b><b>:</b> Sends the left command's text output to the right command. <code>findstr</code> filters matching lines; it does not understand structured process or network objects.
+5. <b>Examples:</b> The filters search netstat output for port 4444, tasklist output for the word malware, and recursive executable paths for the word Temp. These are string matches, not malware verdicts.
+
+<b>Expected output:</b> Matching lines or an empty result; redirected output is saved in the named file.
+
+<b>Next:</b> Validate matches using PID, full path, signer, parent process and network context. Use <code>/I</code> when case-insensitive matching is required.
+
+<b>If no output:</b> Check the exact string/port, command output format and current directory. Remove <code>2>nul</code> while troubleshooting so errors remain visible.
 
 ### Loops
 
@@ -2670,7 +3471,13 @@ REM In a .bat or .cmd file, double the percent sign:
 REM for %%i in (1 2 3 4 5) do echo %%i
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ### Conditional Logic
 
@@ -2687,11 +3494,19 @@ ping 8.8.8.8 -n 1 >nul
 if %ERRORLEVEL%==0 echo "Network up" else echo "No network"
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
 ## 💻 Batch Scripting for Security
+
+<b>Comment syntax:</b> <code>REM</code> remains valid in modern CMD and <code>.bat</code>/<code>.cmd</code> files. It is not a PowerShell comment. Use <code>#</code> for PowerShell comments. Do not replace CMD <code>REM</code> comments with <code>#</code>.
 
 ### System Information Script
 
@@ -2734,7 +3549,13 @@ echo.
 echo [+] Recon complete. Output: %~n0_output.txt
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ### Blue Team Incident Response Script
 
@@ -2768,7 +3589,13 @@ reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run >> %OUTPUT%
 echo Collection complete: %OUTPUT%
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -2810,7 +3637,13 @@ reg query HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run >> %OUT% 2>&1
 echo Report saved to: %OUT%
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -2834,11 +3667,11 @@ echo Report saved to: %OUT%
 - Always redirect output to timestamped files for evidence preservation
 
 > ➡️ <b>Next Module:</b> PowerShell Deep Dive
+
 </details>
 
 <details>
-<summary>MODULE 09 — POWERSHELL DEEP DIVE</summary>
-
+<summary>MODULE 09 — POWER SHELL DEEP DIVE</summary>
 
 <b>Use cases:</b> Filter and transform objects, query system/security data, write reusable functions and handle errors in investigation scripts.
 
@@ -2862,7 +3695,18 @@ New-Item -Path C:\Test -ItemType Directory
 Remove-Item -Path C:\Test -Recurse -Force
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>Get-Process</code></b><b>:</b> Queries the process list and returns process objects matching the name. It does not reveal every command-line argument by default.
+2. <b><code>Stop-Service</code></b><b>:</b> Requests that the named service stop. Check dependencies and business impact first; stopping a Windows Update service can interrupt updates or maintenance.
+3. <b><code>New-Item</code></b><b>:</b> Creates the <code>C:\Test</code> directory. If the path already exists, behaviour depends on the item type and parameters; check before creating.
+4. <b><code>Remove-Item -Recurse -Force</code></b><b>:</b> Deletes the target and its contents without normal confirmation prompts. This is destructive; only use on a disposable test folder after verifying the exact path.
+
+<b>Expected output:</b> Process/service objects or status, a created directory object, and usually no detailed output for a successful removal.
+
+<b>Next:</b> Verify with <code>Get-Process</code>, <code>Get-Service</code>, <code>Test-Path</code> and <code>Get-ChildItem</code>. Use <code>-WhatIf</code> where supported before a destructive change.
+
+<b>If access is denied:</b> Check the current identity and required rights; do not blindly elevate. If a service restarts, identify its recovery policy or dependent management agent.
 
 ### Pipelines
 
@@ -2874,14 +3718,25 @@ Get-Process | Where-Object {$_.CPU -gt 10} | Sort-Object CPU -Descending | Selec
 Get-Service | Select-Object Name, Status, StartType
 
 # Measure
-Get-ChildItem C:\ -Recurse | Measure-Object -Property Length -Sum
+Get-ChildItem C:\Lab -File -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
 
 # Export
 Get-Process | Export-Csv C:\processes.csv -NoTypeInformation
-Get-Process | ConvertTo-Json | Out-File C:\processes.json
+Get-Process | ConvertTo-Json -Depth 4 | Out-File C:\processes.json
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Process pipeline:</b> <code>Get-Process</code> returns process objects; <code>Where-Object</code> keeps processes with cumulative CPU time above 10 seconds; <code>Sort-Object</code> orders them by that cumulative time; <code>Select -First 5</code> displays five. CPU is not a live percentage.
+2. <b>Service selection:</b> <code>Get-Service</code> returns service objects; <code>Select-Object</code> displays name, status and startup type.
+3. <b>Measure:</b> Recursively enumerates files in <code>C:\Lab</code> and sums <code>Length</code>. Keep scans scoped; scanning all of <code>C:\</code> can be slow and produce many access errors.
+4. <b>Export:</b> <code>Export-Csv</code> writes structured process rows. <code>ConvertTo-Json -Depth 4</code> serialises process objects to JSON; <code>Out-File</code> writes the JSON text.
+
+<b>Expected output:</b> Five process rows, a service table, file count/total byte sum and two export files.
+
+<b>Next:</b> Open the CSV/JSON and confirm the fields. Use <code>Import-Csv</code> to read the CSV back as objects.
+
+<b>If no output/error:</b> Check the output path, disk space, filter condition and whether <code>C:\Lab</code> exists. An empty filter result may be valid.
 
 ---
 
@@ -2894,8 +3749,8 @@ Get-Service | Where-Object {$_.Status -eq 'Running'}
 Start-Service -Name "Bits"
 Stop-Service -Name "Bits"
 
-# Events (VERY IMPORTANT for SOC)
-Get-EventLog -LogName Security -Newest 50
+# Events (preferred modern method)
+Get-WinEvent -LogName Security -MaxEvents 50
 Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625}
 
 # Invoke-Command (remote execution)
@@ -2908,7 +3763,13 @@ Get-CimInstance Win32_Service | Where-Object {$_.PathName -like '*Temp*'}
 Get-CimInstance Win32_ComputerSystem
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
@@ -2937,24 +3798,48 @@ function Get-SystemInfo {
 Get-SystemInfo | Format-List
 ```
 
-<b>What does it do?</b> Runs a PowerShell check or automation routine for functions and parameters. Review the parameters, permissions and output before using it on a real endpoint.
+<b>Detailed walkthrough</b>
+
+1. <b>Function definition:</b> <code>function Get-SystemInfo</code> creates a reusable command. Its optional <code>ComputerName</code> parameter defaults to the local computer name.
+2. <b>CIM query:</b> <code>Get-CimInstance Win32_OperatingSystem</code> retrieves OS information from the selected computer. With a remote name, the remote CIM transport and permissions must be available.
+3. <b>Custom object:</b> The script selects computer name, OS caption/version, architecture, last boot time and calculates uptime in whole days.
+4. <b>Output:</b> <code>Format-List</code> displays the returned object vertically for readability.
+
+<b>Expected output:</b> One record containing the selected host's OS/build context and boot/uptime details.
+
+<b>Next:</b> Use the build/version to check patch applicability; compare remote and local identity context if querying another host.
+
+<b>If no result/access denied:</b> Confirm the host resolves, CIM/WinRM connectivity is available for remote queries, the account has read permissions and the CIM class exists on that OS. Run locally first to separate script errors from remote transport issues.
 
 ### Error Handling
 
 ```powershell
 try {
-    $result = Get-Content "C:\nonexistent.txt" -ErrorAction Stop
+    $result = Get-Content -LiteralPath "C:\nonexistent.txt" -ErrorAction Stop
     Write-Host "File read: $result"
-} catch [System.IO.FileNotFoundException] {
-    Write-Warning "File not found!"
 } catch {
-    Write-Error "Unexpected error: $_"
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') {
+        Write-Warning "File not found!"
+    } else {
+        Write-Error "Unexpected error: $_"
+    }
 } finally {
     Write-Host "Cleanup complete"
 }
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b><code>try</code></b><b>:</b> Runs the file-read operation. <code>-ErrorAction Stop</code> promotes a non-terminating cmdlet error to a catchable error.
+2. <b><code>-LiteralPath</code></b><b>:</b> Treats the supplied path literally instead of interpreting wildcard characters.
+3. <b><code>catch</code></b><b>:</b> Checks the error category. <code>ObjectNotFound</code> is reported as a missing file; other errors are written as unexpected errors. This avoids relying on one .NET exception type for every provider error.
+4. <b><code>finally</code></b><b>:</b> Runs whether the read succeeds or fails, so it is suitable for cleanup/status messages.
+
+<b>Expected output:</b> With the example path absent, a warning that the file was not found, followed by <code>Cleanup complete</code>.
+
+<b>Next:</b> Replace the test path with a known lab file and confirm the success branch. Keep the error details when troubleshooting.
+
+<b>If the wrong catch branch runs:</b> Inspect <code>$_.Exception</code>, <code>$_.FullyQualifiedErrorId</code> and <code>$_.CategoryInfo</code>; providers can report different error categories.
 
 ---
 
@@ -2973,7 +3858,7 @@ Fileless execution        | IEX, Invoke-Expression
 Reflective loading        | [Reflection.Assembly]
 ```
 
-<b>What does it do?</b> Provides a quick reference for common attack patterns know to defend; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Map each command-line pattern to a detection hypothesis, then validate it with process ancestry, user context, script content and network/file activity. Encoded commands and hidden windows have legitimate administrative uses; use parent process, destination and business context to reduce false positives.
 
 ### PowerShell Logging (Blue Team Defense)
 
@@ -2988,7 +3873,7 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Scr
   -Name 'EnableScriptBlockLogging' -Value 1
 
 # Read PowerShell script block logs
-Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' | Where-Object {$_.Id -eq 4104} |
+Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' -ErrorAction SilentlyContinue | Where-Object {$_.Id -eq 4104} |
   Where-Object {
     $_.Message -like '*DownloadString*' -or
     $_.Message -like '*Invoke-Expression*' -or
@@ -2997,7 +3882,13 @@ Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' | Where-Object 
   Select TimeCreated, Message | Format-List
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -3045,7 +3936,13 @@ function Invoke-SecurityMonitor {
 Invoke-SecurityMonitor -IntervalSeconds 10
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
@@ -3074,11 +3971,11 @@ Invoke-SecurityMonitor -IntervalSeconds 10
 - Always enable PowerShell logging in production environments
 
 > ➡️ <b>Next Module:</b> Windows Logs & Monitoring
+
 </details>
 
 <details>
 <summary>MODULE 10 — WINDOWS LOGS & MONITORING</summary>
-
 
 <b>Use cases:</b> Query Windows event channels, identify authentication/process events and collect evidence for incident response.
 
@@ -3101,7 +3998,7 @@ Key Log Locations:
     └─ Microsoft\Windows\TaskScheduler ← Scheduled tasks
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for event viewer overview; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>What does it do?</b> <b>How to use this map:</b> Start with the log source that matches the question: Security for authentication/account/process audit events, System for service/driver/OS events, Application for application events, and Applications and Services Logs for product-specific channels such as PowerShell, Sysmon and Task Scheduler. Then verify the provider, event ID, timestamp/time zone and audit/configuration prerequisites. Event Viewer is an evidence browser; the diagram itself is not a command.
 
 ---
 
@@ -3114,7 +4011,15 @@ wevtutil qe Security /q:"*[System[(EventID=4625)]]" /c:20 /f:text
 wevtutil el    REM List all logs
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ```powershell
 # Get-WinEvent (preferred method)
@@ -3126,11 +4031,19 @@ Get-WinEvent -FilterHashtable @{
     StartTime=(Get-Date).AddHours(-1)
 }
 
-# Get-EventLog (older method)
-Get-EventLog -LogName Security -InstanceId 4625 -Newest 20
+# Preferred modern event-query example
+Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -MaxEvents 20
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -3156,37 +4069,49 @@ Get-EventLog -LogName Security -InstanceId 4625 -Newest 20
 ## 🧪 Lab 1 — Brute Force Detection
 
 ```powershell
-# Brute force detector
-function Find-BruteForce {
-    param([int]$Threshold = 5, [int]$MinutesBack = 10)
-
+function Find-RDPFailureSuccessPattern {
+    param([int]$Threshold = 5, [int]$MinutesBack = 60)
     $startTime = (Get-Date).AddMinutes(-$MinutesBack)
-    Write-Host "Analyzing failed logins in last $MinutesBack minutes..." -ForegroundColor Yellow
+    $events = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4624,4625; StartTime=$startTime } -ErrorAction SilentlyContinue
 
-    $failures = Get-WinEvent -FilterHashtable @{
-        LogName='Security'; Id=4625; StartTime=$startTime
-    } -ErrorAction SilentlyContinue
-
-    Write-Host "Total failures: $($failures.Count)"
-
-    if ($failures.Count -ge $Threshold) {
-        Write-Host "ALERT: Possible brute force! ($($failures.Count) failures)" -ForegroundColor Red
+    # Read named EventData fields from XML (more reliable than matching rendered message text).
+    $records = foreach ($event in $events) {
+        [xml]$xml = $event.ToXml()
+        $data = @{}
+        foreach ($item in $xml.Event.EventData.Data) { $data[[string]$item.Name] = [string]$item.'#text' }
+        [PSCustomObject]@{
+            TimeCreated=$event.TimeCreated; Id=$event.Id
+            Account=$data['TargetUserName']; Domain=$data['TargetDomainName']
+            SourceIP=$data['IpAddress']; LogonType=$data['LogonType']
+        }
     }
-
-    # Check if brute force succeeded
-    $successes = Get-WinEvent -FilterHashtable @{
-        LogName='Security'; Id=4624; StartTime=$startTime
-    } -ErrorAction SilentlyContinue
-
-    if ($failures.Count -ge $Threshold -and $successes.Count -gt 0) {
-        Write-Host "Possible attack pattern: failures and a success occurred in the same time window. Correlate account, source IP and logon details before concluding." -ForegroundColor Red
-    }
+    $failures = $records | Where-Object { $_.Id -eq 4625 -and $_.LogonType -eq '10' }
+    $successes = $records | Where-Object { $_.Id -eq 4624 -and $_.LogonType -eq '10' }
+    if (-not $failures) { Write-Host 'No RDP failed-logon events found in this time window.' -ForegroundColor Yellow; return }
+    foreach ($group in ($failures | Group-Object Account, SourceIP)) {
+        $sample = $group.Group[0]
+        $matching = $successes | Where-Object { $_.Account -eq $sample.Account -and $_.SourceIP -eq $sample.SourceIP }
+        [PSCustomObject]@{
+            Account=$sample.Account; Domain=$sample.Domain; SourceIP=$sample.SourceIP
+            FailedAttempts=$group.Count; MatchingSuccesses=@($matching).Count
+            ThresholdReached=($group.Count -ge $Threshold)
+        }
+    } | Format-Table -AutoSize
 }
-
-Find-BruteForce -Threshold 3 -MinutesBack 60
+Find-RDPFailureSuccessPattern -Threshold 5 -MinutesBack 60
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. <b>Collect the time window:</b> The parameters set the failure threshold and look-back period. <code>Get-WinEvent</code> requests Security events 4624 (success) and 4625 (failure) in that period.
+2. <b>Read structured fields:</b> <code>ToXml()</code> exposes named EventData fields. The loop extracts account, domain, source IP and logon type instead of relying on rendered-message text.
+3. <b>Limit to RDP:</b> Logon Type 10 represents RemoteInteractive logons. The script separates failed and successful RDP logons.
+4. <b>Group failures:</b> Failures are grouped by account and source IP; the script checks for a success from that same account/source pair.
+5. <b>Interpret output:</b> Each row shows account, source IP, failure count, matching successes and whether the threshold was reached. This is a triage lead, not a final brute-force verdict.
+
+<b>If no result:</b> Check Security log permissions, retention, Audit Logon policy, time range and whether the session was actually RDP. Some events may not contain a usable source IP; inspect raw event XML and correlate TerminalServices logs.
+
+<b>Next:</b> Investigate source reputation/asset ownership, account sensitivity, MFA/NLA and subsequent privileged activity. Correlate a successful logon's Logon ID with later host activity. Do not automatically block an address based only on this script.
 
 ---
 
@@ -3221,7 +4146,19 @@ Export-Csv "$outputDir\process_creation.csv" -NoTypeInformation
 Write-Host "IR collection saved to: $outputDir" -ForegroundColor Green
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Output folder:</b> Creates a timestamped folder so each collection run has a separate destination. <code>Out-Null</code> hides the directory object from the console; it does not suppress errors.
+2. <b>4625:</b> Collects failed logons from the previous 24 hours and exports time, ID and rendered event message.
+3. <b>4624:</b> Collects successful logons for the same window. Correlate account, logon type and source address with failures.
+4. <b>4688:</b> Collects process-creation events. Command-line details appear only if the relevant audit policy and command-line inclusion setting were enabled when the event was generated.
+5. <b>Export-Csv:</b> Saves structured rows in three separate files; it does not include every EventData field unless those fields are selected.
+
+<b>Expected output:</b> <code>failed_logins.csv</code>, <code>successful_logins.csv</code> and <code>process_creation.csv</code> under the timestamped folder.
+
+<b>Next:</b> Review raw event XML for fields not included in the CSV, then correlate account, host, logon type, process and source address.
+
+<b>If empty/error:</b> Check Security log permissions, audit policy, retention, time range and output-folder ACL. Empty results do not prove the activity did not occur.
 
 ---
 
@@ -3239,18 +4176,18 @@ Write-Host "IR collection saved to: $outputDir" -ForegroundColor Green
 
 ## ✅ Module 10 Summary
 
-- Security Event Log is the SOC analyst's primary data source
-- 4624/4625 = login success/failure; 4688 = process creation; 1102 = log cleared
-- <code>Get-WinEvent</code> with FilterHashtable is the most efficient log query method
-- Always export findings to CSV for timeline analysis
-- Event 1102 (log cleared) should always be a P1 alert
+- The Security log is one of the core SOC data sources; correlate it with System, application, PowerShell, Sysmon and EDR telemetry.
+- 4624/4625 = successful/failed logons; 4688 = process creation when audited; 1102 = Security log cleared.
+- <code>Get-WinEvent</code> with <code>-FilterHashtable</code> is an efficient way to query selected event records.
+- Export only the fields needed for analysis and protect the resulting evidence.
+- Event 1102 is a high-priority investigation signal; verify whether clearing was authorised and correlate with policy-change and administrator activity. Severity depends on context.
 
 > ➡️ <b>Next Module:</b> Windows Internals for Security
+
 </details>
 
 <details>
 <summary>MODULE 11 — WINDOWS INTERNALS DEEP DIVE — DLLS, TOKENS & HANDLES</summary>
-
 
 <b>Use cases:</b> Understand DLL loading, token contents, integrity levels, handles and process-inspection tooling.
 
@@ -3283,7 +4220,7 @@ without DLLs:                    with DLLs:
 DLL Benefits: shared memory, smaller apps, easy patching
 ```
 
-<b>What does it do?</b> Provides a visual reference for dll architecture, showing the main components or relationships.
+<b>How to read the diagram:</b> An executable imports or dynamically loads DLLs to use shared code. The loader maps the library into the process address space and resolves exported functions. Identify the process, DLL path, signer/hash and actual load source; DLL name alone does not prove a hijack.
 
 ### Key System DLLs
 
@@ -3320,7 +4257,7 @@ DLL Benefits: shared memory, smaller apps, easy patching
    Detect: Sysmon Event 7 with no FileName path
 ```
 
-<b>What does it do?</b> Provides a visual reference for dll attack techniques, showing the main components or relationships.
+<b>How to read the diagram:</b> Distinguish injection (code runs in another process), search-order hijacking (loader resolves an unintended path), side-loading (trusted application loads an adjacent/untrusted DLL) and reflective loading (loading from memory). Detection requires process, module, path, signature and memory context—not one event ID alone.
 
 ```powershell
 # List all DLLs loaded by a specific process
@@ -3348,7 +4285,12 @@ Get-Process | ForEach-Object {
 } | Where-Object { $_.Suspicious } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -3366,7 +4308,7 @@ Security Token
 └─ Type:              Primary (process) or Impersonation (thread)
 ```
 
-<b>What does it do?</b> Provides a visual reference for token contents, showing the main components or relationships.
+<b>How to read the diagram:</b> A Windows access token carries user SID, group SIDs, privileges, integrity level, logon/session information and restrictions. Access checks evaluate this context against the target object's security descriptor. Compare the actual process token, not only the account's group list.
 
 ### Integrity Levels in Practice
 
@@ -3380,7 +4322,7 @@ Untrusted   → Highly restricted processes
 Mandatory Integrity Control (MIC) primarily enforces "no write up": a lower-integrity process is restricted from writing to higher-integrity objects. Discretionary ACLs, privileges and protected-process rules also affect access.
 ```
 
-<b>What does it do?</b> Provides a visual reference for integrity levels in practice, showing the main components or relationships.
+<b>How to read the diagram:</b> Low/Medium/High/System integrity labels help enforce mandatory integrity control. A lower-integrity process is generally prevented from writing to a higher-integrity object unless policy permits it. Integrity is not Administrator membership; inspect both token groups and integrity label.
 
 ### Inspect process ownership and command lines
 
@@ -3402,7 +4344,13 @@ Get-CimInstance Win32_Process | ForEach-Object {
 } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ---
 
@@ -3417,7 +4365,7 @@ handle.exe C:\secret.txt           REM Who has this file open?
 handle.exe -a -p [PID]             REM All handles for a PID
 ```
 
-<b>What does it do?</b> Provides a quick reference for handles; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> A handle is a process-specific reference to an object such as a file, registry key, process, thread, token or event. Identify the owning process, object type/name, requested access and whether the process has a legitimate reason to access it. A handle count alone is not suspicious.
 
 ### Security Use Case
 
@@ -3438,7 +4386,7 @@ Key Features:
 ✔ Lower pane: DLLs tab (what libraries are loaded)
 ```
 
-<b>What does it do?</b> Provides a visual reference for process explorer, showing the main components or relationships.
+<b>How to use the tool view:</b> Process Explorer provides a process tree, owner, image path, command line, signature and loaded DLL/handle views. Start with parent-child relationship, verify path/publisher, then inspect token/integrity and network/handle context. It is an investigative aid, not a verdict.
 
 ### Procmon (Process Monitor)
 
@@ -3456,7 +4404,7 @@ Power Filter Examples:
   Result: ACCESS DENIED             → Permission errors
 ```
 
-<b>What does it do?</b> Provides a visual reference for procmon process monitor, showing the main components or relationships.
+<b>How to use the tool view:</b> Process Monitor records file-system, Registry, process/thread and related operations. Filter by process/PID and operation, then inspect Result and Path to see what succeeded or failed. Capture a short, focused trace; broad captures create noise and may contain sensitive paths/data.
 
 ### Autoruns
 
@@ -3476,7 +4424,7 @@ Color coding:
   Pink    = Unsigned entry (suspicious!)
 ```
 
-<b>What does it do?</b> Provides a quick reference for autoruns; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Autoruns inventories Windows auto-start extension points (logon entries, services, tasks, drivers and more). Review entry location, publisher/signature, image path, command line, user context and file ACL. Verify remaining entries rather than assuming they are malicious.
 
 ---
 
@@ -3493,7 +4441,12 @@ $notepad.Modules | Select-Object ModuleName, FileName |
     Sort-Object ModuleName | Format-Table
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ### Lab 2: Suspicious Process Analysis
 
@@ -3514,7 +4467,12 @@ Get-CimInstance Win32_Process | ForEach-Object {
 } | Where-Object { $_.Suspicious } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -3543,11 +4501,11 @@ Get-CimInstance Win32_Process | ForEach-Object {
 - Sysinternals (Process Explorer + Procmon + Autoruns) = essential SOC toolkit
 
 > ➡️ <b>Next Module:</b> Persistence Techniques
+
 </details>
 
 <details>
 <summary>MODULE 12 — PERSISTENCE TECHNIQUES</summary>
-
 
 <b>Use cases:</b> Inventory and detect common auto-start mechanisms such as Run keys, startup folders, scheduled tasks and services; any creation example is lab-only.
 
@@ -3587,7 +4545,7 @@ REM Optional all-users startup location (requires appropriate permissions).
 REM Create only in a disposable VM and remove it immediately after testing.
 ```
 
-<b>What does it do?</b> Provides a quick reference for startup folder; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Startup folders contain files/shortcuts launched at user logon. Distinguish the current user's folder from the all-users folder. Resolve each shortcut target, inspect target path/signature and check who can write to the folder or target. Correlate with logon and process-creation events.
 
 ```powershell
 # Blue Team: Check startup folders
@@ -3603,7 +4561,18 @@ foreach ($path in $startupPaths) {
 }
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Path array:</b> The first path is the current user's Startup folder; the second is the all-users Startup folder.
+2. <b><code>foreach</code></b><b>:</b> Visits each path in turn and prints which folder is being checked.
+3. <b><code>Get-ChildItem -Force</code></b><b>:</b> Lists files and hidden/system entries. <code>SilentlyContinue</code> suppresses access/path errors, so an empty display may mean either no entries or an error was hidden.
+4. <b><code>Select-Object</code></b><b>:</b> Shows the name, last-write time and size. Shortcuts may have a small file size; inspect the shortcut target separately.
+
+<b>Expected output:</b> One table per folder with startup items and metadata.
+
+<b>Next:</b> Resolve each <code>.lnk</code> target, inspect target path/signature/hash and check who can modify the folder or target. Correlate with logon and process-creation events.
+
+<b>If no output:</b> Check that the profile/path exists and rerun without <code>-ErrorAction SilentlyContinue</code> to reveal access errors. A clean folder does not rule out other persistence mechanisms.
 
 ---
 
@@ -3621,7 +4590,13 @@ REM Delete task
 schtasks /delete /tn "WindowsSystemUpdate" /f
 ```
 
-<b>What does it do?</b> Creates or inspects scheduled-task persistence. Task creation changes the host and may require elevation; use a lab task and delete it after the exercise.
+<b>Detailed walkthrough</b>
+
+- <b>Create/register:</b> Task Scheduler stores a task definition containing trigger, action, principal and run level. A task may run at logon, startup, a schedule or an event trigger.
+- <b>Inspect:</b> Enumeration reads the task's action, arguments, trigger, author and run-as identity. A task name alone does not show whether it is suspicious.
+- <b>Expected output:</b> Task path/name, state, trigger, action executable/arguments and principal.
+- <b>Next:</b> Verify the binary/script exists, inspect its signature and ACL, check who can modify the task and correlate task creation/update events (for example, Security 4698 when auditing is enabled).
+- <b>If missing/no output:</b> Check task path, hidden tasks, permissions and whether the task is registered on this host. Remove only a lab task you created and record cleanup.
 
 ```powershell
 # Blue Team: Scheduled task audit
@@ -3643,7 +4618,13 @@ Get-ScheduledTask | Where-Object {$_.State -ne 'Disabled'} | ForEach-Object {
 } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Enumerates scheduled tasks and reviews their actions, triggers and run-as identities for unexpected configuration.
+<b>Process:</b> <code>Get-ScheduledTask</code> returns registered tasks. The pipeline excludes disabled tasks, captures each task's first action and selected principal/state fields, then filters for executable paths containing <code>Temp</code>, <code>AppData</code> or <code>Downloads</code>.
+
+<b>Expected output:</b> Tasks whose first action path matches those strings. It does not inspect every action, task ACL or every possible persistence location.
+
+<b>Next:</b> Review all actions/arguments, triggers, principal/run level, task permissions and target-file/parent-folder ACL. Verify publisher/hash and correlate task creation/update events.
+
+<b>If no output:</b> It may mean no paths matched the narrow filter, not that no suspicious tasks exist. Enumerate all tasks and inspect their full action lists; check module/permissions.
 
 ---
 
@@ -3660,7 +4641,13 @@ sc query | findstr "SERVICE_NAME"
 powershell -NoProfile -Command "Get-CimInstance Win32_Service | Select-Object Name,PathName,StartMode,State | Format-Table -AutoSize"
 ```
 
-<b>What does it do?</b> Inspects or changes Windows service configuration and state. Start, stop, create and delete operations modify the host; use a clearly identified lab service.
+<b>Detailed walkthrough</b>
+
+- <b>Query:</b> Reads the Service Control Manager database for service name, state, start mode, executable path and run-as identity.
+- <b>State change:</b> Start/stop sends a control request to the service; create/delete/configuration commands alter the host and usually require administrative rights.
+- <b>Expected output:</b> Service state/configuration or a success/error status. A service can host multiple processes or share a process with other services.
+- <b>Next:</b> Map service name → PID → executable path → service account → service DACL → binary and parent-directory ACLs → dependencies and logs.
+- <b>If not found/access denied:</b> Check exact service name (not display name), permissions and whether the service is installed. Do not treat the inability to query as proof of a weak service.
 
 ```powershell
 # Detect non-standard services
@@ -3671,7 +4658,13 @@ Get-CimInstance Win32_Service | Where-Object {
 } | Select Name, PathName, StartMode, State | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Lists services and inspects their state, startup mode, executable path and run-as account.
+<b>What does it do?</b> <b>Process:</b> Windows queries the Service Control Manager for installed service records and selected configuration fields.
+
+<b>Expected output:</b> Service name/display name, state, start mode, binary path and service account. Shared-process services can have the same PID; not every service has a separate executable.
+
+<b>Next:</b> For an unusual service, verify publisher/version, map service to PID, inspect service DACL, binary/parent-folder ACL, dependencies and recent installation/state-change events.
+
+<b>If a service is missing:</b> Confirm the exact service name and host; the service may be disabled, removed or not installed on that Windows edition.
 
 ---
 
@@ -3722,7 +4715,13 @@ function Find-AllPersistence {
 Find-AllPersistence
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -3747,11 +4746,11 @@ Find-AllPersistence
 - The persistence hunter script covers all major locations in one sweep
 
 > ➡️ <b>Next Module:</b> Privilege Escalation
+
 </details>
 
 <details>
 <summary>MODULE 13 — WINDOWS PRIVILEGE ESCALATION</summary>
-
 
 <b>Use cases:</b> Assess privilege boundaries and misconfigurations, validate candidate escalation paths and understand defensive hardening.
 
@@ -3805,7 +4804,13 @@ REM Check service permissions
 sc sdshow ServiceName
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ```powershell
 # Privilege escalation checks
@@ -3849,7 +4854,13 @@ function Invoke-PrivEscCheck {
 Invoke-PrivEscCheck
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -3878,9 +4889,21 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
     Select-Object -ExpandProperty SecurityServicesRunning
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
+
+## Automated enumeration tools — supporting reference
+
+- <b>WinPEAS:</b> Collects Windows configuration and privilege-escalation leads, including service, registry and permission checks.
+- <b>Seatbelt:</b> Collects focused Windows host and security configuration information.
+- Use the matching build in an authorised lab. Review output, then confirm each lead with native commands and inspect the actual account, ACL, service path and prerequisites. Tool output alone is not proof of exploitability.
 
 ## ❓ Module 13 Quiz
 
@@ -3903,11 +4926,11 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 - Harden by fixing misconfigs, enabling UAC, and deploying Credential Guard
 
 > ➡️ <b>Next Module:</b> Windows for Pentesting (Red Team)
+
 </details>
 
 <details>
-<summary>MODULE 14 — WINDOWS FOR PENTESTING — POST-ACCESS</summary>
-
+<summary>MODULE 14 — WINDOWS FOR PEN-TESTING — POST-ACCESS</summary>
 
 <b>Use cases:</b> Follow an authorised post-access workflow to enumerate the host, identity, network and configuration without assuming that discovery proves exploitability.
 
@@ -3947,7 +4970,13 @@ net view /domain
 arp -a
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ```powershell
 # PowerShell enumeration
@@ -3957,9 +4986,17 @@ arp -a
     Domain = $env:USERDOMAIN
     Username = $env:USERNAME
     OS = (Get-CimInstance Win32_OperatingSystem).Caption
-    Architecture = $env:PROCESSOR_ARCHITECTURE
-    LocalAdmins = (Get-LocalGroupMember -Group 'Administrators').Name -join ', '
+    Architecture = (Get-CimInstance Win32_OperatingSystem).OSArchitecture
+    LocalAdmins = if (Get-Command Get-LocalGroupMember -ErrorAction SilentlyContinue) {
+        (Get-LocalGroupMember -Group 'Administrators').Name -join ', '
+    } else {
+        'Cmdlet unavailable; see fallback output below'
+    }
 } | Format-List
+
+if (-not (Get-Command Get-LocalGroupMember -ErrorAction SilentlyContinue)) {
+    net localgroup Administrators
+}
 
 # Find interesting files
 Get-ChildItem -Path C:\Users -Recurse -ErrorAction SilentlyContinue |
@@ -3976,7 +5013,18 @@ Get-ChildItem -Path C:\Users -Recurse -ErrorAction SilentlyContinue |
 cmdkey /list
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>System overview:</b> Builds one object containing host, logon domain, username, OS caption, process architecture and local Administrators members. The OS architecture property describes the operating system.
+2. <b>LocalAdmins:</b> Uses <code>Get-LocalGroupMember</code> when available. If the LocalAccounts cmdlet is missing (for example, in PowerShell 7), the script prints a fallback marker and runs <code>net localgroup Administrators</code>.
+3. <b>File-name search:</b> Recursively searches user profiles for names that may indicate credential stores or VPN/SSH files. It reads names/metadata only; it does not prove the files contain secrets. A full recursive scan can be slow and may miss access-denied folders because errors are suppressed.
+4. <b><code>cmdkey /list</code></b><b>:</b> Lists saved credential target names/metadata, not plaintext passwords.
+
+<b>Expected output:</b> Host identity details, matching file paths/timestamps and saved credential target metadata.
+
+<b>Next:</b> Confirm ownership and business purpose with the system owner. Review ACLs and approved storage controls; do not open, copy or extract credential material unless the rules of engagement explicitly allow it.
+
+<b>If output is incomplete:</b> Narrow the scan to approved profile paths, reveal suppressed errors, check access rights and use the OS architecture from <code>Win32_OperatingSystem</code> for platform reporting.
 
 ---
 
@@ -3997,7 +5045,7 @@ Browser data                      | Stored passwords, cookies
 Text files named *password*       | Careless storage
 ```
 
-<b>What does it do?</b> Provides a quick reference for common credential locations attackers target; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> These locations may contain credentials, tokens or configuration secrets. Inspect access controls and whether secrets are stored unnecessarily; do not copy, print or export passwords/tokens into notes. If exposure is found, record path and ACL, notify the owner and follow approved rotation/containment procedures.
 
 ### Blue Team: Credential Protection Status
 
@@ -4011,7 +5059,13 @@ Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32
 # SecurityServicesRunning includes 1 when Credential Guard is running; verify current Microsoft documentation and policy state.
 ```
 
-<b>What does it do?</b> Checks or changes Microsoft Defender or Windows security controls. Policy changes affect endpoint protection; confirm prerequisites and use an approved test system.
+<b>Detailed walkthrough</b>
+
+- <b>Read-only checks</b> query Defender status, preference values, exclusions and protection state exposed by the installed Defender module.
+- <b>Configuration commands</b> change endpoint protection and may be overridden by Intune, Group Policy or another management platform. Elevated rights are commonly required.
+- <b>Expected output:</b> Protection enabled/disabled states, signature/update time, exclusions, ASR rule IDs and their action modes.
+- <b>Next:</b> Compare effective settings with the approved baseline; inspect Defender Operational events and central console telemetry for alerts or policy conflicts.
+- <b>If missing/error:</b> Confirm Windows edition, Defender service/module availability, tamper protection, privileges and central management. Never assume a successful local command means the central policy accepted it.
 
 ---
 
@@ -4034,7 +5088,13 @@ net group /domain
 net group "Domain Admins" /domain
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ---
 
@@ -4063,13 +5123,25 @@ function Invoke-LabEnum {
     cmdkey /list 2>&1
 
     Write-Host "`n[ENVIRONMENT VARIABLES]" -ForegroundColor Yellow
-    Get-ChildItem Env: | Select Name, Value | Format-Table
+    Get-ChildItem Env: | Select-Object Name | Format-Table
 }
 
 Invoke-LabEnum
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Identity:</b> Prints the current user, computer and logon domain. A blank domain can be normal for a local account.
+2. <b>Local administrators:</b> Lists members of the local Administrators group when the LocalAccounts cmdlet is available. If it is missing, use 64-bit Windows PowerShell 5.1 or <code>net localgroup Administrators</code>.
+3. <b>Network connections:</b> Lists established TCP endpoints and owning PIDs at collection time. Map a PID to a process with <code>Get-Process -Id</code> or <code>Get-CimInstance Win32_Process</code>; connections are transient.
+4. <b>Saved credentials:</b> <code>cmdkey /list</code> lists credential target metadata, not plaintext passwords. Treat target names as sensitive environment information.
+5. <b>Environment:</b> Lists variable names only. Environment-variable values can contain tokens, paths or secrets, so avoid dumping all values into reports/GitHub.
+
+<b>Expected output:</b> Identity details, local admin membership (if available), active TCP connections, saved credential target names and environment-variable names.
+
+<b>Next:</b> Correlate a connection PID with its process, validate administrative membership and review only the specific credential/configuration item approved by the assessment scope.
+
+<b>If output is missing:</b> Check PowerShell edition, LocalAccounts module availability, permissions, network state and whether the host has established TCP connections. Do not treat empty output as proof of absence.
 
 ---
 
@@ -4094,11 +5166,11 @@ Invoke-LabEnum
 - Blue Team: monitor for enumeration commands (net user, net group, whoami /all)
 
 > ➡️ <b>Next Module:</b> Windows for Blue Team (SOC)
+
 </details>
 
 <details>
 <summary>MODULE 15 — WINDOWS FOR BLUE TEAM — SOC</summary>
-
 
 <b>Use cases:</b> Triage endpoint activity, detect suspicious logons/processes and structure incident response and containment decisions.
 
@@ -4135,7 +5207,7 @@ The Blue Team's job is to:
 └─────────────┴─────────────┴────────────────────┘
 ```
 
-<b>What does it do?</b> Provides a visual reference for soc monitoring dashboard concept, showing the main components or relationships.
+<b>How to read the dashboard:</b> Treat counts and alerts as triage signals. Validate each alert against raw event records, time range, host, account, process and network context. A dashboard aggregates telemetry; it does not replace evidence review or incident documentation.
 
 ---
 
@@ -4166,7 +5238,15 @@ index=windows EventCode=4624 Logon_Type=3
 | where machines >= 3
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -4217,7 +5297,13 @@ function Invoke-IncidentTriage {
 Invoke-IncidentTriage
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ### Phase 2: Containment
 
@@ -4254,7 +5340,13 @@ function Invoke-QuickContainment {
 # Invoke-QuickContainment -AttackerIP "203.0.113.10" -MaliciousProcess "sample" -WhatIf
 ```
 
-<b>What does it do?</b> Creates or removes a Windows Firewall rule. This changes network policy; use a disposable lab VM, verify the rule and remove it after testing.
+<b>What does it do?</b> <b>Process:</b> The command adds or removes a rule in Windows Defender Firewall policy. Rule scope can include direction, action, protocol, local/remote ports, program/service, profile and remote addresses.
+
+<b>Expected output:</b> Rule creation/deletion status; query the rule afterward to confirm the effective stored configuration. A rule's existence does not prove traffic is permitted—another block rule, profile, upstream firewall or routing condition may affect the result.
+
+<b>Next:</b> Check the active firewall profile and rule filters, then test only the intended source/destination/port from an authorised host. Export or record the original policy before a lab change.
+
+<b>If traffic still fails:</b> Check service state, listener binding, address family, route, profile, rule precedence and upstream controls. Do not disable all firewall profiles.
 
 ---
 
@@ -4279,11 +5371,11 @@ function Invoke-QuickContainment {
 - Document everything — evidence collection is critical for forensics
 
 > ➡️ <b>Next Module:</b> Automation & Scripting for Security
+
 </details>
 
 <details>
 <summary>MODULE 16 — AUTOMATION & SCRIPTING FOR SECURITY</summary>
-
 
 <b>Use cases:</b> Automate repeatable security checks, alerts and daily reporting while handling prerequisites and script errors.
 
@@ -4382,7 +5474,15 @@ function Start-SecurityAlertMonitor {
 Start-SecurityAlertMonitor -CheckIntervalSeconds 30 -BruteForceThreshold 3
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -4430,7 +5530,19 @@ function New-DailySecurityReport {
 New-DailySecurityReport
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Report path/time:</b> Builds a daily filename and sets the look-back start time to 24 hours before execution.
+2. <b>Header:</b> Writes the generated time, computer name and report title to a text file. <code>Out-File</code> creates or replaces the report for that date.
+3. <b>Event counts:</b> Queries Security 4625 (failed logons), 4624 (successful logons) and 4720 (user creation), then appends the counts. Counts alone do not identify source, logon type or malicious intent.
+4. <b>Host state:</b> Adds current process count and established TCP connection count. These are point-in-time values, not a historical timeline.
+5. <b>Output:</b> Prints the report path and displays the saved text with <code>Get-Content</code>.
+
+<b>Expected output:</b> A daily text report with the time, host, selected event counts, process count and established connection count.
+
+<b>Next:</b> Treat counts as triage indicators. If a count is high, query the underlying events and group by account, source, logon type and time. Protect the report because it contains host/security metadata.
+
+<b>If values are zero or missing:</b> Check Security log access, audit policy, retention, time range and whether the event IDs are generated. Check NetTCP cmdlet availability and network state. Zero does not prove no activity occurred.
 
 ---
 
@@ -4455,11 +5567,11 @@ New-DailySecurityReport
 - Scheduled tasks can run monitoring scripts continuously
 
 > ➡️ <b>Next Module:</b> Real-World Scenarios
+
 </details>
 
 <details>
 <summary>MODULE 17 — REAL-WORLD SCENARIOS</summary>
-
 
 <b>Use cases:</b> Correlate Windows evidence from phishing, RDP brute-force and reverse-shell scenarios; focus on detection and response.
 
@@ -4490,21 +5602,27 @@ STEP 5: Attacker gets interactive shell
   Dumps credentials, moves laterally
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ### Windows Event Evidence Trail
 
 ```javascript
 [14:23:01] Event 4688: WINWORD.EXE started by explorer.exe
 [14:23:45] Event 4688: powershell.exe started by WINWORD.EXE  ← RED FLAG!
-[14:23:45] Event 4104: PowerShell script block logged (encoded command)
+[14:23:45] Event 4104: PowerShell script-block content logged (decoded content, if Script Block Logging is enabled)
 [14:23:47] Sysmon 3:  powershell.exe → 185.220.101.45:4444     ← C2 TRAFFIC!
 [14:23:48] Sysmon 11: payload.exe created in AppData\Temp      ← MALWARE DROPPED!
 [14:23:49] Event 4688: payload.exe started by powershell.exe
 [14:24:01] Event 4688: whoami.exe, net.exe (enumeration begins)
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for windows event evidence trail; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to interpret the event trail:</b> Read each event in sequence, then correlate process image/parent, user, host, timestamp and network destination. Event IDs are evidence points, not a complete narrative; validate each event's raw fields and whether the relevant audit source was enabled.
 
 ### Blue Team Detection
 
@@ -4522,7 +5640,15 @@ Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4688} |
   }
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ### Blue Team Response Steps
 
@@ -4537,7 +5663,20 @@ Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4688} |
 8. REPORT: Document full incident timeline
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough — incident-response decision sequence</b>
+
+1. <b>Identify and scope:</b> Confirm the affected host, user, time window and indicators. Contact the incident owner and follow the organisation's response plan.
+2. <b>Contain:</b> Isolate the host using an approved method when the incident commander determines it is necessary. Consider operational impact and preserve volatile evidence where feasible.
+3. <b>Preserve:</b> Capture relevant volatile state and central logs before destructive cleanup. Memory acquisition should be performed by trained responders using approved tooling.
+4. <b>Investigate:</b> Correlate process, identity, network, service, task, registry and file-system evidence. Validate the suspected command-and-control destination before blocking it.
+5. <b>Eradicate/recover:</b> Remove confirmed malicious artefacts only after evidence is preserved; restore from a known-good source and validate controls.
+6. <b>Report:</b> Document actions, timestamps, evidence sources, confidence, gaps and approvals.
+
+<b>Expected result:</b> A documented response with preserved evidence, a justified containment decision and a recovery/validation plan.
+
+<b>Next:</b> Follow the incident commander's playbook and record each action. Do not treat this diagram as a universal instruction to disconnect or terminate a host immediately.
+
+<b>If uncertain:</b> Escalate to the incident owner; preserve evidence and avoid deleting files, clearing logs or disabling services without approval.
 
 ---
 
@@ -4546,25 +5685,25 @@ Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4688} |
 ### What the Attacker Did
 
 ```javascript
-STEP 1: Scan internet for port 3389 (RDP)
-  Tool: Shodan, masscan, nmap
-  Found: company-server.com with RDP exposed
+ILLUSTRATIVE LAB SCENARIO — NOT A REAL INCIDENT
 
-STEP 2: Brute force attack begins
-  Tool: Crowbar or Hydra
-  Target: administrator account
-  Rate: 100 attempts/minute over 3 hours
+STEP 1: Assess RDP exposure only within the explicitly authorised lab range
+  Tool: approved scanner against the scoped test subnet
+  Finding: one lab host has TCP 3389 reachable
 
-STEP 3: Success! administrator:Company2022! found
-  Logged in via RDP at 02:14 AM
+STEP 2: The lab generates a controlled set of failed logons
+  Target: dedicated disposable test account
+  Volume: stay within the lab's approved lockout and safety limits
 
-STEP 4: Attacker has full admin access
-  Disables AV, installs tools
-  Creates backdoor account
-  Deploys ransomware
+STEP 3: A valid lab sign-in is recorded
+  Record account, source host and event timestamps; never place a real password in notes
+
+STEP 4: Investigate what the account could access
+  Verify group membership and token state; check for service/task/account changes
+  Do not assume RDP success means full administrative access or ransomware execution
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for what the attacker did; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to use this scenario:</b> Treat this as an illustrative training scenario, not a real incident or a complete attack recipe. Map each claimed action to an independently verifiable event/source, note the audit prerequisites, and distinguish confirmed evidence from assumptions.
 
 ### Windows Event Evidence
 
@@ -4579,43 +5718,82 @@ STEP 4: Attacker has full admin access
   Logon Type: 10 (RDP)
   Source IP: 185.220.0.1
 
-[02:14:02] Event 4672 (Admin privileges assigned)
-[02:14:45] Event 7036 (Security service stopped!)
+[02:14:02] Event 4672 (special privileges assigned to the logon; inspect the privilege list)
+[02:14:45] Event 7036 (a named service changed state; inspect the event's service name and state)
 [02:15:00] Event 4720 (New user: svc_backup99 created)
 [02:15:01] Event 4732 (svc_backup99 added to the local Administrators group)
 [02:20:00] Event 4688 (ransomware.exe executed)
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for windows event evidence; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to interpret the timeline:</b> This is fictional sample data. Verify the event ID meaning, account, logon type, source and service/process fields in raw events. Do not infer that a service stop, privileged logon or process creation is malicious without host and business context.
 
 ### Detection Query
 
 ```powershell
-# Complete brute force to ransomware detection
-function Detect-RDPBruteForce {
-    $window = (Get-Date).AddHours(-1)
+# Read-only RDP logon triage: group failures by account + source IP
+function Find-RDPFailureSuccessPattern {
+    param([int]$LookbackHours = 1, [int]$FailureThreshold = 10)
 
-    $failures = Get-WinEvent -FilterHashtable @{
-        LogName='Security'; Id=4625; StartTime=$window
-    } -EA SilentlyContinue | Where-Object {$_.Message -like '*Logon Type:*10*'}
+    $start = (Get-Date).AddHours(-$LookbackHours)
+    $events = Get-WinEvent -FilterHashtable @{
+        LogName='Security'; Id=4624,4625; StartTime=$start
+    } -ErrorAction SilentlyContinue
 
-    $successes = Get-WinEvent -FilterHashtable @{
-        LogName='Security'; Id=4624; StartTime=$window
-    } -EA SilentlyContinue | Where-Object {$_.Message -like '*Logon Type:*10*'}
-
-    Write-Host "RDP Failed Logins (1h): $($failures.Count)" -ForegroundColor $(if($failures.Count -gt 10){'Red'}else{'Green'})
-    Write-Host "RDP Successful Logins (1h): $($successes.Count)" -ForegroundColor $(if($successes.Count -gt 0){'Yellow'}else{'Green'})
-
-    if ($failures.Count -gt 20 -and $successes.Count -gt 0) {
-        Write-Host "`nPossible RDP attack pattern: many failures and a success occurred in the same time window. Correlate source IP, account and logon details before concluding." -ForegroundColor Red
-        Write-Host "Immediate incident response required!" -ForegroundColor Red
+    $parsed = foreach ($event in $events) {
+        $xml = [xml]$event.ToXml()
+        $data = @{}
+        foreach ($item in $xml.Event.EventData.Data) {
+            $data[[string]$item.Name] = [string]$item.'#text'
+        }
+        if ($data.LogonType -eq '10') {
+            [PSCustomObject]@{
+                TimeCreated = $event.TimeCreated
+                EventId = $event.Id
+                Account = $data.TargetUserName
+                Domain = $data.TargetDomainName
+                SourceIP = $data.IpAddress
+                LogonType = $data.LogonType
+            }
+        }
     }
+
+    $failures = @($parsed | Where-Object EventId -eq 4625)
+    $successes = @($parsed | Where-Object EventId -eq 4624)
+
+    $summary = foreach ($group in ($failures | Group-Object Account, SourceIP)) {
+        $sample = $group.Group[0]
+        $firstFailure = ($group.Group | Sort-Object TimeCreated | Select-Object -First 1).TimeCreated
+        $matchingSuccess = @($successes | Where-Object {
+            $_.Account -eq $sample.Account -and $_.SourceIP -eq $sample.SourceIP -and
+            $_.TimeCreated -ge $firstFailure
+        })
+        [PSCustomObject]@{
+            Account = $sample.Account
+            SourceIP = $sample.SourceIP
+            FailedAttempts = $group.Count
+            MatchingSuccesses = $matchingSuccess.Count
+            AboveThreshold = ($group.Count -ge $FailureThreshold)
+        }
+    }
+
+    $summary | Sort-Object FailedAttempts -Descending | Format-Table -AutoSize
 }
 
-Detect-RDPBruteForce
+Find-RDPFailureSuccessPattern -LookbackHours 1 -FailureThreshold 10
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. <b>Collect:</b> Requests Security events 4624 and 4625 within the selected look-back window.
+2. <b>Parse:</b> Converts each event to XML and maps named EventData fields such as TargetUserName, IpAddress and LogonType. This is more reliable than searching the rendered message text.
+3. <b>Filter:</b> Keeps only LogonType 10 (RemoteInteractive/RDP) events, then separates failures from successes.
+4. <b>Group:</b> Groups failures by account and source IP, then checks whether a successful RDP logon exists for that same pair in the window.
+5. <b>Expected output:</b> Account, source IP, failed-attempt count, matching successes and whether the chosen threshold was reached.
+6. <b>Next:</b> Inspect the raw events and verify the success occurred after the failures; correlate destination host, MFA/NLA, account sensitivity and subsequent privileged activity.
+
+<b>If empty:</b> Check Security log permissions, retention, Audit Logon policy, time range and whether the session was actually RDP. Some events may not contain a usable source IP; inspect raw XML and TerminalServices logs.
+
+<b>Limitation:</b> The threshold is a triage setting, not a universal brute-force definition. A matching success does not prove compromise; a missing success does not prove the failures were harmless.
 
 ---
 
@@ -4628,41 +5806,47 @@ STEP 1: Exploit web vulnerability on DMZ server
 STEP 2: Upload webshell to web server
 STEP 3: Execute reverse shell from webshell:
   powershell -nop -w hidden -enc [encoded reverse shell to 185.220.0.5:443]
-STEP 4: Attacker receives shell on port 443 (looks like HTTPS!)
+STEP 4: An outbound connection uses TCP 443; the port number alone does not prove TLS/HTTPS
 STEP 5: Now has interactive access to internal network
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for what the attacker did; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to use this scenario:</b> Treat this as an illustrative training scenario, not a real incident or a complete attack recipe. Map each claimed action to an independently verifiable event/source, note the audit prerequisites, and distinguish confirmed evidence from assumptions.
 
 ### Detection Strategy
 
 ```powershell
-# Reverse shell detection
-function Find-ReverseShell {
-    # PowerShell processes making outbound connections
-    $suspConnections = Get-NetTCPConnection -State Established | ForEach-Object {
-        $proc = Get-Process -Id $_.OwningProcess -EA SilentlyContinue
-        if ($proc.Name -in @('powershell','cmd','bash','sh')) {
+# Read-only triage: identify shell-like processes with established TCP connections
+function Find-ShellNetworkCandidates {
+    $candidates = foreach ($connection in (Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($connection.OwningProcess)" -ErrorAction SilentlyContinue
+        if ($process.Name -match '^(?i:powershell|pwsh|cmd|bash|sh)\.exe$') {
             [PSCustomObject]@{
-                Process = $proc.Name
-                PID = $_.OwningProcess
-                RemoteIP = $_.RemoteAddress
-                Port = $_.RemotePort
-                Suspicious = $true
+                Process = $process.Name
+                PID = $process.ProcessId
+                ParentPID = $process.ParentProcessId
+                ExecutablePath = $process.ExecutablePath
+                CommandLine = $process.CommandLine
+                RemoteIP = $connection.RemoteAddress
+                RemotePort = $connection.RemotePort
             }
         }
     }
-
-    if ($suspConnections) {
-        Write-Host "ALERT: Shell process with network connection detected!" -ForegroundColor Red
-        $suspConnections | Format-Table
-    }
+    $candidates | Format-Table -Wrap -AutoSize
 }
 
-Find-ReverseShell
+Find-ShellNetworkCandidates
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+1. <b>Connections:</b> <code>Get-NetTCPConnection -State Established</code> lists current established TCP connections and their owning PIDs.
+2. <b>Process mapping:</b> For each PID, CIM retrieves the process image, parent PID, executable path and command line.
+3. <b>Candidate filter:</b> The regular expression keeps common shell/interpreter process names. This is a triage heuristic; administrators and scripts can legitimately make network connections.
+4. <b>Expected output:</b> Shell-like process, PID/parent PID, path/command line and remote IP/port for connections present at collection time.
+5. <b>Next:</b> Validate parent process, user/token, signature/hash, DNS, destination ownership, TLS/protocol and process/network telemetry. Inspect whether the process was launched by IIS/app-pool or an Office/document process.
+6. <b>If no output:</b> Connections may have closed, the process may not be a shell, permissions may limit process details or the activity may use another protocol. Use historical Sysmon Event 3/1 or EDR telemetry if configured.
+
+<b>Limitation:</b> A shell process plus a TCP connection does not prove a reverse shell. TCP port 443 does not prove HTTPS; inspect the actual protocol/TLS metadata.
 
 ---
 
@@ -4672,26 +5856,26 @@ Find-ReverseShell
 
 > Multiple Event 4625 (Logon Type 10) failures from the same IP, followed by a single Event 4624 (Logon Type 10) success from that IP.
 
-<b>Q2:</b> What is the first thing you should do when you detect active malware?
+<b>Q2:</b> What should you do first when active malware is suspected?
 
-> Isolate the machine from the network (disconnect network cable or disable NIC) to stop C2 communication and prevent lateral movement, before collecting forensic evidence.
+> Follow the incident-response playbook and notify the incident owner. Make a risk-based containment decision; preserve volatile evidence where feasible and isolate through an approved method when appropriate. Do not apply a universal disconnect/kill action without considering operational impact.
 
 ---
 
 ## ✅ Module 17 Summary
 
-- Phishing → macro → PowerShell → C2 is the most common enterprise attack chain
-- RDP brute force → ransomware is the most damaging attack pattern
-- Event logs tell the complete story — every attack step leaves evidence
-- Isolate first, investigate second — stop the bleeding before forensics
-- Reverse shells on port 443 blend in with HTTPS traffic — inspect by process, not port
+- Office/document → script interpreter → network activity is one possible execution chain; validate parent-child process and content.
+- Repeated RDP failures followed by a matching success warrant investigation; do not infer compromise from counts alone.
+- Event logs provide partial evidence; coverage depends on audit policy, telemetry configuration, retention and forwarding.
+- Contain promptly under the incident-response playbook while preserving volatile and central evidence where feasible.
+- Traffic on TCP 443 is not automatically HTTPS; inspect TLS/protocol metadata and the owning process, not the port number alone.
 
 > ➡️ <b>Next Module:</b> Tools & Practical Setup
+
 </details>
 
 <details>
 <summary>MODULE 18 — TOOLS & PRACTICAL LAB SETUP</summary>
-
 
 <b>Use cases:</b> Build a safe Windows telemetry lab with Sysmon, Splunk and Wireshark, then validate event collection and searches.
 
@@ -4715,7 +5899,7 @@ Find-ReverseShell
 └──────────────────────────────────────────────────┘
 ```
 
-<b>What does it do?</b> Provides a visual reference for lab architecture, showing the main components or relationships.
+<b>How to read the lab layout:</b> Keep Windows target, attacker/test VM and SIEM on an isolated virtual network with explicit routing. Confirm which host generates events, which system collects them and where the SIEM stores them. Snapshot VMs and verify forwarding before simulation.
 
 ---
 
@@ -4736,14 +5920,28 @@ REM Step 4: Verify
 sc query Sysmon64
 ```
 
-<b>What does it do?</b> Downloads and installs Sysmon with the selected configuration, then checks whether the Sysmon service is present.
+<b>What does it do?</b> <b>Process:</b> The first stage downloads a Sysmon configuration file; the installer then registers the Sysmon driver/service and applies the chosen event filters. The final service query checks whether the Sysmon service was created.
+
+<b>Expected output:</b> Downloaded XML file, installer success message and a Sysmon service entry. This does not prove that every desired event is being generated or forwarded.
+
+<b>Next:</b> Validate the configuration XML and source/version, verify service state, inspect <code>Microsoft-Windows-Sysmon/Operational</code>, and generate one harmless known event to confirm collection. Check SIEM forwarding separately.
+
+<b>If no events:</b> Check service state, configuration validity, channel existence, event filters/exclusions, permissions and forwarding. Avoid using an unreviewed community configuration as a production baseline.
 
 ```powershell
 # Verify Sysmon logs
 Get-WinEvent -LogName 'Microsoft-Windows-Sysmon/Operational' -MaxEvents 5 | Format-List
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -4763,7 +5961,11 @@ Step 3: Install Splunk Universal Forwarder on target machine
 Step 4: Configure forwarder to send to Splunk
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for splunk setup; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to follow the setup sequence:</b> Install Splunk Enterprise on the approved lab server, install the Universal Forwarder on the Windows endpoint, configure the receiver/output destination, add the required Windows Event Log inputs, restart only after validating the configuration, then verify events arrive in the intended index. Enterprise and Universal Forwarder are separate components; inputs collect data while outputs define where it is sent.
+
+<b>Expected result:</b> The forwarder reports a healthy connection and Splunk searches return events with the expected host, source and sourcetype.
+
+<b>If no data arrives:</b> Check forwarder service/logs, outputs.conf, inputs.conf, firewall/receiver port, index existence, deployment-server overrides and channel availability.
 
 ```shell
 REM Configure the forwarder to send data to the Splunk receiver.
@@ -4771,7 +5973,13 @@ REM Configure the forwarder to send data to the Splunk receiver.
 "C:\Program Files\SplunkUniversalForwarder\bin\splunk.exe" restart
 ```
 
-<b>What does it do?</b> Registers the Splunk receiver and restarts the Universal Forwarder so it can begin forwarding the configured event data.
+<b>What does it do?</b> <b>Process:</b> The first command stores the Splunk receiver address/port in the Universal Forwarder's forwarding configuration. Restarting the forwarder reloads configuration and attempts to establish the forwarding connection.
+
+<b>Expected output:</b> A confirmation that the receiver was added and the service restarted. It does not prove the receiver is reachable or that event data is indexed.
+
+<b>Next:</b> Verify the receiver is listening on the configured port, check forwarder connectivity/status, confirm inputs are enabled and search the expected index/source in Splunk.
+
+<b>If data is missing:</b> Check network route/firewall, receiver port, deployment-server overrides, inputs.conf syntax, index permissions and forwarder logs.
 
 ```txt
 # Example inputs.conf — collect selected Windows Event Log channels.
@@ -4791,9 +5999,20 @@ index = windows
 [WinEventLog://Microsoft-Windows-PowerShell/Operational]
 disabled = 0
 index = windows
+
+# PowerShell 7 channel (only if the provider/channel is registered)
+[WinEventLog://PowerShellCore/Operational]
+disabled = 0
+index = windows
 ```
 
-<b>What does it do?</b> Configures the Universal Forwarder to subscribe to named Windows Event Log channels. Confirm the receiver, index, permissions and deployment method in your Splunk environment before restarting the service.
+<b>Process:</b> Each <code>[WinEventLog://...]</code> stanza subscribes the Universal Forwarder to one Windows Event Log channel. <code>disabled = 0</code> enables collection; <code>index = windows</code> routes events to that index, which must exist and be permitted on the Splunk side. The PowerShellCore stanza applies only when the PowerShell 7 provider/channel is registered.
+
+<b>Expected result:</b> The forwarder reads the selected Security/System/Sysmon/PowerShell channels and sends events according to its <code>outputs.conf</code> and deployment configuration. This file alone does not configure the receiver destination.
+
+<b>Next:</b> Validate the input stanza, receiver/output configuration, index, permissions and event channel availability. Confirm data arrival in Splunk by checking host/source/sourcetype and timestamps.
+
+<b>If no data arrives:</b> Check the channel name, provider registration, forwarder service/logs, outputs.conf, network/firewall, index existence and deployment-server overrides. Do not restart a production forwarder without change approval.
 
 ### Splunk Key Searches for Lab
 
@@ -4814,7 +6033,15 @@ index=windows EventCode=4625 | stats count by Account_Name
 index=windows EventCode=4688 | table _time, Computer, Account_Name, New_Process_Name, Process_Command_Line
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -4834,7 +6061,7 @@ Display Filters (during/after capture):
   tcp.flags.syn == 1      - SYN packets (port scans)
 ```
 
-<b>What does it do?</b> Provides a quick reference for wireshark basics for windows; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Capture filters restrict packets collected before capture; display filters change which captured packets are shown. Start with a narrow host/port filter when authorised, then inspect DNS, TCP handshake, TLS metadata and endpoints. A port filter does not decrypt TLS or prove application intent.
 
 ---
 
@@ -4892,7 +6119,7 @@ Display Filters (during/after capture):
 
 <b>Q1:</b> What is Winlogbeat and why use it with Splunk?
 
-> Winlogbeat is an Elastic Beat (lightweight forwarder) that ships Windows Event Logs to Elasticsearch or Splunk. It's a free alternative to Splunk Universal Forwarder for sending Windows logs to a centralized SIEM.
+> Winlogbeat is an Elastic Beat that reads Windows Event Logs and normally ships them to Logstash or Elasticsearch. It is not a drop-in replacement for Splunk Universal Forwarder; sending its data to Splunk requires a supported ingestion path (for example, Logstash or Splunk HTTP Event Collector) and field/source mapping.
 
 <b>Q2:</b> What Wireshark display filter shows only DNS traffic?
 
@@ -4921,11 +6148,11 @@ This module completes the lab setup. The remaining modules cover:
 - Scenario-based detection and the final SOC capstone
 
 Assess proficiency through successful lab execution, accurate interpretation of evidence and clear reporting—not by assigning an unsupported skill level.
+
 </details>
 
 <details>
 <summary>MODULE 19 — AI-ERA THREATS & MODERN DEFENSES</summary>
-
 
 <b>Use cases:</b> Understand AI-enabled threat patterns and use defensive analytics/Sentinel KQL to triage suspicious activity.
 
@@ -4959,7 +6186,9 @@ Modern threat actors use LLMs to automate and scale reconnaissance:
 # 5. Automating vulnerability research
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for ai assisted reconnaissance; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to read this block:</b> These are examples of tasks threat actors may attempt to accelerate with AI; the lines are comments, not executable PowerShell. Treat each as a defensive hypothesis and look for evidence in identity, email, process, file, network and cloud audit telemetry.
+
+<b>Next:</b> Validate the behaviour and context. Do not label activity as AI-generated from a command, writing style or binary appearance alone.
 
 ### AI-Generated Phishing (2026 Landscape)
 
@@ -4983,7 +6212,7 @@ Possible or claimed AI-assisted patterns (not guaranteed capabilities):
 4. Workflow assistance              → Human operators still validate targets and actions
 ```
 
-<b>What does it do?</b> Provides a visual reference for ai powered malware awareness, showing the main components or relationships.
+<b>How to read the diagram:</b> AI can accelerate reconnaissance, social engineering and code generation, but defence remains evidence-based. Focus on identity, process ancestry, script content, file changes, network destinations and control effectiveness; do not label activity as AI-generated from appearance alone.
 
 ---
 
@@ -5009,7 +6238,17 @@ Get-AzOperationalInsightsWorkspace -ResourceGroupName "SOC-RG"
 # | order by CreatedTime desc
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough — Azure workspace and Sentinel incident query</b>
+
+1. <b>Workspace lookup:</b> <code>Get-AzOperationalInsightsWorkspace</code> lists Log Analytics workspaces in the named resource group. It requires the Az.OperationalInsights module, an authenticated Azure context and permission to read the workspace.
+2. <b>KQL is separate:</b> The <code>SecurityIncident</code> lines are comments in this PowerShell block; PowerShell does not execute them. Copy the KQL into the Sentinel Logs query editor.
+3. <b>KQL filter:</b> The query selects incidents created in the last 24 hours, filters to the specified provider and High/Medium severity, then projects selected fields and sorts newest first.
+
+<b>Expected output:</b> Workspace metadata from PowerShell; in Sentinel Logs, a table of matching incidents. The table can be empty if there are no matching incidents or the workspace/table is not populated.
+
+<b>Next:</b> Open an incident and validate entities, alerts, evidence, automation history and analyst actions. Treat Copilot summaries as assistance, not authoritative evidence.
+
+<b>If no output:</b> Check Azure sign-in/context, subscription/resource group, RBAC, module availability, workspace selection, Sentinel connector/incident ingestion and KQL table/field names.
 
 ### KQL Queries for AI-Era Threat Detection
 
@@ -5039,25 +6278,49 @@ DeviceProcessEvents
 | order by Timestamp desc
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough — KQL threat-hunting examples</b>
 
-### Windows Defender XDR (2026 Features)
+1. <b>Sign-in location triage:</b> Reads <code>SigninLogs</code> for the last hour, builds sets of locations/IPs per user and returns users with more than one location. Multiple locations are a review lead, not proof of impossible travel; include session time, ASN, device and risk context.
+2. <b>Sender-volume triage:</b> Counts <code>EmailEvents</code> per sender over one hour and shows senders above 50 messages. The threshold is illustrative; tune it to the tenant's normal volume and investigate legitimate bulk mail.
+3. <b>PowerShell process triage:</b> Searches Defender XDR <code>DeviceProcessEvents</code> for PowerShell/pwsh processes whose command line contains selected indicators, then returns time/device/account/process/parent fields. This requires the relevant Defender for Endpoint data to be licensed and ingested.
+
+<b>Expected output:</b> User/location summaries, high-volume sender rows and PowerShell process records that match the selected terms.
+
+<b>Next:</b> Pivot on user/device/IP, inspect the full event and parent-child chain, compare with baseline and correlate email, identity and network telemetry.
+
+<b>If empty:</b> Check table availability, data connector/retention, tenant time range, field names and whether the indicator string appears in the command line. A no-match result is not proof of no threat; tune the query to your schema and baseline.
+
+### Microsoft Defender — cloud-delivered protection settings
 
 ```powershell
-# Check Defender for Endpoint AI protection status
+# Read cloud-delivered protection and network-protection preferences
 Get-MpPreference | Select-Object `
+    MAPSReporting,
     CloudBlockLevel,
     CloudExtendedTimeout,
     EnableNetworkProtection,
     PUAProtection
 
-# Enable maximum AI-cloud protection
-Set-MpPreference -CloudBlockLevel 6  # ZeroTolerance
+# Optional hardening example — elevated lab/test device only
+# Start with cloud protection + High block level; monitor compatibility.
+Set-MpPreference -MAPSReporting Advanced
+Set-MpPreference -CloudBlockLevel High
 Set-MpPreference -CloudExtendedTimeout 50
-Set-MpPreference -EnableNetworkProtection Enabled
+
+# Audit network protection first; change to Enabled only after review.
+Set-MpPreference -EnableNetworkProtection AuditMode
+# After an approved audit period, the enforcing mode is:
+# Set-MpPreference -EnableNetworkProtection Enabled
 ```
 
-<b>What does it do?</b> Checks or changes Microsoft Defender or Windows security controls. Policy changes affect endpoint protection; confirm prerequisites and use an approved test system.
+<b>Detailed walkthrough</b>
+
+1. <b>Read preferences:</b> <code>Get-MpPreference</code> reads local Defender preference values. <code>MAPSReporting</code> indicates cloud-delivered protection reporting; <code>CloudBlockLevel</code> controls cloud block aggressiveness; <code>EnableNetworkProtection</code> reports network-protection mode; <code>PUAProtection</code> reports potentially unwanted application protection.
+2. <b>Cloud protection:</b> <code>Set-MpPreference -MAPSReporting Advanced</code> enables Advanced cloud reporting; <code>-CloudBlockLevel High</code> selects High rather than the more aggressive ZeroTolerance setting; <code>-CloudExtendedTimeout 50</code> allows the maximum extended cloud scan wait documented for the setting.
+3. <b>Network protection:</b> AuditMode records would-be blocks without enforcing them. After a compatibility/audit period and change approval, the commented command can switch to Enabled (block mode).
+4. <b>Expected output:</b> Current preference values and command success/error. Local command success does not prove centrally managed effective state.
+5. <b>Next:</b> Verify with <code>Get-MpPreference</code>, <code>Get-MpComputerStatus</code>, Defender Operational events and the Intune/Group Policy/security portal baseline.
+6. <b>If a setting does not change:</b> Check Defender module/platform, tamper protection, elevated rights, OS support and central policy. Do not apply block mode or ZeroTolerance broadly without compatibility testing.
 
 ---
 
@@ -5078,7 +6341,13 @@ WireGuard pivots     | Unusual UDP traffic on port 51820
 Stager generation    | Shellcode injected into legit processes
 ```
 
-<b>What does it do?</b> Checks Defender preferences or Windows security-feature status so you can assess endpoint protection.
+<b>What does it do?</b> <b>Process:</b> The cmdlet reads Defender preference/status objects exposed on the endpoint. Returned values reflect local/managed configuration and may be affected by tamper protection, edition, platform version and central policy.
+
+<b>Expected output:</b> Real-time protection, signature/update status, exclusions, ASR rule IDs/actions and related protection properties, depending on the cmdlet.
+
+<b>Next:</b> Compare effective settings with the approved baseline and inspect Defender Operational events/central console telemetry. Treat exclusions as high-priority review items, not automatic proof of compromise.
+
+<b>If unavailable:</b> Check Defender module/service, OS support, permissions and whether another endpoint security product or central management controls the setting.
 
 ### Blue Team: Triage Repeated Sliver/Havoc-Like Connections
 
@@ -5094,7 +6363,15 @@ DeviceNetworkEvents
 | order by ConnectionCount desc
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. The query selects a log source and narrows records by event type, time range or field condition.
+2. Windows Event Log or the SIEM evaluates the filters and returns matching records; later pipeline/query stages select fields, group records or display results.
+3. <b>Expected output:</b> timestamps, event/provider, account/process/source fields and the event message or structured fields selected by the query.
+4. <b>Next:</b> Open the full event, inspect its XML/structured fields, correlate nearby process/logon/network events and build a timeline. Validate the source host and time zone.
+5. <b>If empty:</b> Confirm channel/table name, event provider, audit policy, Sysmon configuration, SIEM ingestion, field names, retention and time range. Remove one filter at a time to identify which condition excludes the event.
+
+<b>Do not infer that an action did not happen from an empty query.</b> The event may not have been enabled, collected, retained or forwarded.
 
 ---
 
@@ -5110,65 +6387,148 @@ DeviceNetworkEvents
 ### Lab 1 — Simulate and Detect Encoded PowerShell
 
 ```powershell
-# RED: Simulate suspicious encoded command (your lab VM only)
+# RED: Simulate a harmless encoded command (disposable lab VM only)
 $cmd = "Write-Host 'Simulated attacker payload'"
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
 powershell.exe -EncodedCommand $encoded
 
-# BLUE: Detect it in Windows Event Log
-Get-WinEvent -LogName "Microsoft-Windows-PowerShell/Operational" |
-  Where-Object { $_.Message -like "*EncodedCommand*" } |
-  Select-Object TimeCreated, Message |
-  Format-List
+# BLUE 1: Inspect script-block logging (decoded script content)
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-PowerShell/Operational'
+    Id = 4104
+    StartTime = (Get-Date).AddMinutes(-15)
+} -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated, Id, Message |
+    Format-List
+
+# BLUE 2: Inspect process creation (look for -EncodedCommand in command line)
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4688
+    StartTime = (Get-Date).AddMinutes(-15)
+} -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match '(?i)EncodedCommand|powershell(\.exe)?' } |
+    Select-Object TimeCreated, Id, Message |
+    Format-List
+
+# BLUE 3: If Sysmon Event 1 is configured, inspect process command lines there
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-Sysmon/Operational'
+    Id = 1
+    StartTime = (Get-Date).AddMinutes(-15)
+} -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match '(?i)EncodedCommand|powershell(\.exe)?' } |
+    Select-Object TimeCreated, Id, Message |
+    Format-List
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. <b>Build the harmless command:</b> <code>$cmd</code> stores a simple PowerShell statement that only prints text.
+2. <b>Encode it:</b> <code>GetBytes(...Unicode...)</code> converts the text to UTF-16LE bytes, which is the encoding expected by Windows PowerShell's <code>-EncodedCommand</code> parameter. <code>ToBase64String</code> converts those bytes into a Base64 string.
+3. <b>Execute the test:</b> <code>powershell.exe -EncodedCommand $encoded</code> starts a child PowerShell process and asks it to decode and run that command. The expected visible result is the text “Simulated attacker payload”.
+4. <b>Check Event 4104:</b> This is Script Block Logging. It records script-block content processed by PowerShell when the policy is enabled. It is useful for seeing the decoded script content; it is not the most reliable place to search for the literal parent-process argument <code>-EncodedCommand</code>.
+5. <b>Check Event 4688:</b> This records process creation in the Security log. To see command-line arguments, enable <b>Audit Process Creation</b> and <b>Include command line in process creation events</b>. The latter can expose sensitive command-line data, so protect log access.
+6. <b>Check Sysmon Event 1:</b> If Sysmon ProcessCreate collection is enabled, it provides process image, command line, parent process and hashes. Correlate its ProcessGuid/ParentProcessGuid where available.
+
+<b>Expected result:</b> Event 4104 should contain the harmless decoded script block if script-block logging was already enabled. Event 4688 or Sysmon Event 1 should show the PowerShell process and may show the <code>-EncodedCommand</code> argument if command-line collection is configured.
+
+<b>If nothing appears:</b> First confirm the test command ran in the same VM; check the last 15 minutes/time zone; confirm the PowerShell Operational channel exists; check whether Script Block Logging is enabled; check Audit Process Creation and command-line inclusion; confirm Sysmon is installed and Event 1 is not filtered out. Do not conclude that no execution occurred simply because one log source is empty.
+
+<b>Next step:</b> Correlate process start time, parent process, user, command line and decoded script content. Record the evidence and configuration gaps.
 
 ### Lab 2 — Sysmon: Detect Process Injection Patterns
 
 ```powershell
-# Check Sysmon Event ID 8 (CreateRemoteThread) — classic injection indicator
-Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" |
-  Where-Object { $_.Id -eq 8 } |
-  Select-Object TimeCreated, Message |
-  Format-List
+# Sysmon Event 8: a process created a thread in another process
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-Sysmon/Operational'
+    Id = 8
+    StartTime = (Get-Date).AddHours(-24)
+} -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated, Id, Message |
+    Format-List
 
-# Check Sysmon Event ID 10 (ProcessAccess) — LSASS access attempts
-Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" |
-  Where-Object { $_.Id -eq 10 -and $_.Message -like "*lsass*" } |
-  Select-Object TimeCreated, Message
+# Sysmon Event 10: one process opened another process
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Microsoft-Windows-Sysmon/Operational'
+    Id = 10
+    StartTime = (Get-Date).AddHours(-24)
+} -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match '(?i)lsass(\.exe)?' } |
+    Select-Object TimeCreated, Id, Message |
+    Format-List
 ```
 
-<b>What does it do?</b> Queries event or SIEM telemetry for the activity shown in the filter. Confirm the log source, audit policy, field names and time range before relying on the results.
+<b>Detailed walkthrough</b>
+
+1. <code>Get-WinEvent -FilterHashtable</code> asks the Windows Event Log service for only the named Sysmon channel, event ID and time range. This is more efficient than reading the entire log and filtering afterward.
+2. <b>Event 8 (CreateRemoteThread):</b> shows a source process creating a thread in a target process. Review source image, target image, StartAddress, StartModule and StartFunction. This is a strong investigation lead, not proof of malicious injection.
+3. <b>Event 10 (ProcessAccess):</b> shows one process opening another process. The filter narrows the message to LSASS references, because access to LSASS can be relevant to credential-access investigations.
+4. <b>Interpret the context:</b> identify source process path, signer, user, parent process, target process, granted access and whether the activity matches approved security/diagnostic software.
+5. <b>Correlate:</b> compare nearby Sysmon Event 1 (process creation), Event 3 (network connection, if enabled), Event 7 (image load, if enabled) and Windows Security events.
+
+<b>Expected result:</b> A list of matching events with timestamps and event details. A clean result may simply mean the event type was not generated, excluded by Sysmon configuration, outside the time range or unavailable because Sysmon is not installed.
+
+<b>If no result:</b> Check the channel with <code>Get-WinEvent -ListLog '*Sysmon*'</code>; verify Sysmon service/configuration and event filters; expand the time window; remove the LSASS text filter to inspect all Event 10 records. Event 10 can be noisy, so investigate only relevant source/target pairs.
+
+<b>Next step:</b> Validate the process pair and access rights, then correlate surrounding activity. Do not label every Event 8 or LSASS Event 10 as an attack.
 
 ---
 
 ## 🏋️ Hardening Windows Against AI-Era Threats
 
 ```powershell
-# 1. Enable Attack Surface Reduction (ASR) rules
-# Block Office apps from creating child processes (stops macro malware)
-Add-MpPreference -AttackSurfaceReductionRules_Ids D4F940AB-401B-4EFC-AADC-AD5F3C50688A `
-                 -AttackSurfaceReductionRules_Actions Enabled
+# 1. Read currently configured ASR rule IDs and action modes.
+$p = Get-MpPreference
+$ids = @($p.AttackSurfaceReductionRules_Ids)
+$actions = @($p.AttackSurfaceReductionRules_Actions)
+$count = [Math]::Min($ids.Count, $actions.Count)
+$ruleRows = @()
+if ($count -gt 0) {
+    $ruleRows = for ($i = 0; $i -lt $count; $i++) {
+        [PSCustomObject]@{ RuleId = $ids[$i]; Action = $actions[$i] }
+    }
+}
+if ($ruleRows.Count -gt 0) {
+    $ruleRows | Format-Table -AutoSize
+} else {
+    Write-Host 'No locally exposed ASR rule pairs were returned.'
+}
 
-# Block credential stealing from LSASS
-Add-MpPreference -AttackSurfaceReductionRules_Ids 9E6C4E1F-7D60-472F-BA1A-A39EF669E4B0 `
-                 -AttackSurfaceReductionRules_Actions Enabled
+# 2. Optional lab test: add two ASR rules in AUDIT mode (not block mode).
+# Run elevated in a disposable VM; check central policy before changing settings.
+Add-MpPreference -AttackSurfaceReductionRules_Ids @(
+    'd4f940ab-401b-4efc-aadc-ad5f3c50688a',
+    '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2'
+) -AttackSurfaceReductionRules_Actions @('AuditMode','AuditMode')
 
-# 2. Enable Windows LAPS (cloud-backed, 2023+)
-# Prevents lateral movement with local admin reuse
-Get-LapsAADPassword -DeviceIds (Get-AzureADDevice -SearchString $env:COMPUTERNAME).ObjectId
+# 3. Review Windows LAPS Operational events; this does not retrieve passwords.
+Get-WinEvent -LogName 'Microsoft-Windows-LAPS/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated, Id, LevelDisplayName, Message
 
-# 3. Enable Smart App Control (Windows 11 only)
-# Blocks untrusted/unsigned apps including AI-generated malware
-# Settings > Privacy & Security > Windows Security > App & Browser Control > Smart App Control
+# 4. Review Smart App Control in Windows Security (supported Windows 11 devices).
+# Settings > Privacy & Security > Windows Security > App & Browser Control
 
-# 4. Verify Vulnerable Driver Blocklist is enabled
-(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config').VulnerableDriverBlocklistEnable
-# Should return: 1
+# 5. Read the configured vulnerable-driver blocklist value, if present.
+Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' -Name VulnerableDriverBlocklistEnable -ErrorAction SilentlyContinue
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+1. <b>Read ASR configuration:</b> <code>Get-MpPreference</code> returns Defender preferences. The script converts the rule/action collections to arrays, calculates the shorter length and pairs each GUID with its corresponding action. The <code>if</code> prevents an invalid <code>0..-1</code> loop when no rules are returned.
+2. <b>Audit-mode lab example:</b> <code>Add-MpPreference</code> adds the two selected rules without replacing other rule settings. Audit mode records when a rule would have blocked an action but does not enforce the block. The first GUID blocks Office applications from creating child processes; the second blocks credential stealing from LSASS. Confirm current rule documentation and central policy before applying.
+3. <b>LAPS event review:</b> Reads recent Windows LAPS Operational events. This is not LAPS enablement and does not retrieve a managed password. LAPS requires supported OS, directory configuration, policy and correctly scoped password-read permissions.
+4. <b>Smart App Control:</b> This is a Windows 11 feature with device and installation-state requirements. Review its state in Windows Security; the comment is a navigation path, not an enablement command.
+5. <b>Driver blocklist:</b> Reads a configured registry value if present. A missing value or value of 1 alone does not prove effective enforcement on every Windows release.
+
+<b>Expected output:</b> Existing ASR GUID/action pairs, relevant LAPS events and the driver-blocklist registry value if available.
+
+<b>Next:</b> Compare effective settings with the approved baseline and central Intune/Group Policy policy. Review Defender Operational events for ASR audit/block events and validate LAPS permissions with the directory administrator.
+
+<b>If no output:</b> Check Defender module/service, privileges, log-channel availability, OS support and central management. Do not use <code>Get-LapsAADPassword</code> as an enablement check; it retrieves a managed password and requires explicit read permission.
+
+<b>Safety:</b> Audit mode first. Do not switch to block mode or change security baselines without change approval and compatibility testing.
 
 ---
 
@@ -5178,34 +6538,34 @@ Get-LapsAADPassword -DeviceIds (Get-AzureADDevice -SearchString $env:COMPUTERNAM
 
 > AI phishing is hyper-personalized using OSINT, grammatically perfect, and can simulate ongoing conversations — rendering template and grammar-based email filters ineffective.
 
-<b>Q2:</b> What KQL event would you query to detect LSASS access attempts in Sysmon?
+<b>Q2:</b> Which Sysmon event is commonly used to investigate process access to LSASS?
 
-> Sysmon Event ID 10 (ProcessAccess) filtered for messages containing "lsass".
+> Event ID 10 (ProcessAccess). Review source process, target process (LSASS), granted access, call trace and user context. Event 10 is a lead; correlate with process ancestry and endpoint protection telemetry.
 
 <b>Q3:</b> What is Smart App Control and why does it matter for AI-era malware?
 
-> A Windows 11 feature that blocks execution of unsigned or untrusted applications. Since AI can generate novel malware binaries that evade signature detection, requiring app trust (via certificates or ML reputation) provides a behavioral baseline defense.
+> A Windows 11 application-control feature that uses Microsoft's reputation and security intelligence to help block untrusted applications on supported devices. It is not a guarantee that every unsigned or malicious application is blocked, and availability depends on device/installation state.
 
-<b>Q4:</b> Name two modern C2 frameworks replacing Cobalt Strike in 2026.
+<b>Q4:</b> Should a detection rule identify compromise only because a known C2 framework name appears?
 
-> Sliver and Havoc Framework — both open-source and actively used in red team engagements.
+> No. Tool names and popularity change, and legitimate testing tools can appear in authorised environments. Detect behaviour and context: process ancestry, command line, network patterns, persistence, identity and endpoint telemetry.
 
 ---
 
 ## ✅ Module 19 Summary
 
-- AI has fundamentally changed the threat landscape — attacks are faster, more personalized, and harder to detect with legacy tools
-- Microsoft Copilot for Security + Sentinel provides AI-powered detection to match AI-powered attacks
-- KQL is essential for hunting modern C2 beaconing, credential access, and lateral movement
-- ASR rules, Smart App Control, and Windows LAPS v2 are the 2026 hardening baseline
+- AI can accelerate reconnaissance, social engineering and code generation; it does not remove the need for evidence-based investigation.
+- Security analytics and AI-assisted tools can help triage telemetry, but detections still require validation against raw events and endpoint context.
+- KQL can help hunt network, process and identity activity when the relevant data is ingested.
+- ASR, Smart App Control, Windows LAPS, Credential Guard and application control are controls to evaluate against the device's OS support, compatibility and organisational baseline—not a universal one-size-fits-all baseline.
 - Defenders must think like AI-augmented attackers to stay ahead
 
 > <b>Next:</b> Review the supplementary deep dives, then complete Module 23 — Final SOC Lab Capstone.
+
 </details>
 
 <details>
 <summary>SUPPLEMENTARY MODULE 20 — PERSISTENCE TECHNIQUES — COMPLETE DEEP GUIDE</summary>
-
 
 <b>Use cases:</b> Detailed reference for detecting and auditing registry, startup, task, service, WMI and DLL-related persistence indicators.
 
@@ -5239,7 +6599,13 @@ REM System-level (admin required)
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SystemHelper" /t REG_SZ /d "C:\Windows\Temp\svc.exe" /f
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ### Blue Team Detection
 
@@ -5258,7 +6624,13 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SystemHelper" /
 } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -5269,7 +6641,7 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SystemHelper" /
 $startup = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup"
 $wsh = New-Object -ComObject WScript.Shell
 $shortcut = $wsh.CreateShortcut("$startup\UpdateService.lnk")
-$shortcut.TargetPath = 'C:\Temp\malware.exe'
+$shortcut.TargetPath = "$env:windir\System32\notepad.exe"
 $shortcut.Save()
 
 # Blue Team: Detect
@@ -5277,7 +6649,15 @@ Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup" -Forc
 Get-ChildItem 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup' -Force
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough</b>
+
+1. <b>Red Team lab simulation:</b> The script obtains the current user's Startup folder, creates a Windows Script Host shortcut object, sets its target to the harmless Notepad executable and saves the shortcut. At the next interactive logon, Windows may launch that target.
+2. <b>Blue Team enumeration:</b> The two <code>Get-ChildItem</code> commands list the current-user and all-users Startup folders, including hidden entries.
+3. <b>Expected output:</b> A <code>.lnk</code> file named <code>UpdateService.lnk</code> in the current-user Startup folder and a listing that shows it. This demonstrates a persistence location; it is not malware by itself.
+4. <b>Next:</b> Resolve the shortcut target, inspect signer/hash, folder/target ACLs and correlate with process-creation events at logon.
+5. <b>Cleanup:</b> Remove only the lab-created shortcut after preserving the test evidence. Confirm the exact path before deletion.
+
+<b>If it does not appear/run:</b> Check that the current-user Startup path exists, that the shortcut was saved, and that the test is performed at an interactive logon. Policy or startup management may affect execution.
 
 ---
 
@@ -5295,7 +6675,13 @@ REM Blue Team: Find suspicious tasks
 schtasks /query /fo LIST /v | findstr /i /C:"Task To Run" /C:"Temp" /C:"AppData"
 ```
 
-<b>What does it do?</b> Creates or inspects scheduled-task persistence. Task creation changes the host and may require elevation; use a lab task and delete it after the exercise.
+<b>Detailed walkthrough</b>
+
+- <b>Create/register:</b> Task Scheduler stores a task definition containing trigger, action, principal and run level. A task may run at logon, startup, a schedule or an event trigger.
+- <b>Inspect:</b> Enumeration reads the task's action, arguments, trigger, author and run-as identity. A task name alone does not show whether it is suspicious.
+- <b>Expected output:</b> Task path/name, state, trigger, action executable/arguments and principal.
+- <b>Next:</b> Verify the binary/script exists, inspect its signature and ACL, check who can modify the task and correlate task creation/update events (for example, Security 4698 when auditing is enabled).
+- <b>If missing/no output:</b> Check task path, hidden tasks, permissions and whether the task is registered on this host. Remove only a lab task you created and record cleanup.
 
 ```powershell
 # PowerShell: Comprehensive task auditor
@@ -5315,7 +6701,13 @@ Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' } | ForEach-Object {
 } | Where-Object { $_.Risky } | Format-Table -AutoSize
 ```
 
-<b>What does it do?</b> Enumerates scheduled tasks and reviews their actions, triggers and run-as identities for unexpected configuration.
+<b>Process:</b> <code>Get-ScheduledTask</code> returns registered tasks. The pipeline excludes disabled tasks, captures each task's first action and selected principal/state fields, then filters for executable paths containing <code>Temp</code>, <code>AppData</code> or <code>Downloads</code>.
+
+<b>Expected output:</b> Tasks whose first action path matches those strings. It does not inspect every action, task ACL or every possible persistence location.
+
+<b>Next:</b> Review all actions/arguments, triggers, principal/run level, task permissions and target-file/parent-folder ACL. Verify publisher/hash and correlate task creation/update events.
+
+<b>If no output:</b> It may mean no paths matched the narrow filter, not that no suspicious tasks exist. Enumerate all tasks and inspect their full action lists; check module/permissions.
 
 ---
 
@@ -5332,7 +6724,13 @@ sc query type= all state= all | findstr "SERVICE_NAME"
 powershell -NoProfile -Command "Get-CimInstance Win32_Service | Select-Object Name,PathName,StartMode"
 ```
 
-<b>What does it do?</b> Inspects or changes Windows service configuration and state. Start, stop, create and delete operations modify the host; use a clearly identified lab service.
+<b>Detailed walkthrough</b>
+
+- <b>Query:</b> Reads the Service Control Manager database for service name, state, start mode, executable path and run-as identity.
+- <b>State change:</b> Start/stop sends a control request to the service; create/delete/configuration commands alter the host and usually require administrative rights.
+- <b>Expected output:</b> Service state/configuration or a success/error status. A service can host multiple processes or share a process with other services.
+- <b>Next:</b> Map service name → PID → executable path → service account → service DACL → binary and parent-directory ACLs → dependencies and logs.
+- <b>If not found/access denied:</b> Check exact service name (not display name), permissions and whether the service is installed. Do not treat the inability to query as proof of a weak service.
 
 ```powershell
 # Comprehensive service audit
@@ -5353,51 +6751,71 @@ Get-CimInstance Win32_Service | ForEach-Object {
 } | Where-Object { $_.Suspicious } | Format-Table Name, Path, StartMode, State, StartAs -AutoSize
 ```
 
-<b>What does it do?</b> Lists services and inspects their state, startup mode, executable path and run-as account.
+<b>What does it do?</b> <b>Process:</b> Windows queries the Service Control Manager for installed service records and selected configuration fields.
+
+<b>Expected output:</b> Service name/display name, state, start mode, binary path and service account. Shared-process services can have the same PID; not every service has a separate executable.
+
+<b>Next:</b> For an unusual service, verify publisher/version, map service to PID, inspect service DACL, binary/parent-folder ACL, dependencies and recent installation/state-change events.
+
+<b>If a service is missing:</b> Confirm the exact service name and host; the service may be disabled, removed or not installed on that Windows edition.
 
 ---
 
 ## 📍 Persistence Technique 5: WMI Event Subscriptions
 
 ```powershell
-# Red Team: Create WMI persistence (Lab VM only!).
-# Compatibility: legacy WMI cmdlets below require Windows PowerShell 5.1; they are not included by default in PowerShell 7.
-# Step 1: Filter (WHEN) - on system idle
-$filter = Set-WmiInstance -Namespace root\subscription -Class __EventFilter `
-  -Arguments @{
-    Name          = 'SystemIdleFilter'
+# LAB ONLY: WMI permanent event subscription demonstration.
+# Trigger: a Notepad process starts. Consumer: launch Calculator (harmless demo).
+# Run only in a disposable VM with a snapshot; this writes to the WMI repository.
+
+# 1. Create the event filter (WHEN the trigger occurs).
+$filter = New-CimInstance -Namespace root\subscription -ClassName __EventFilter -Property @{
+    Name = 'LabProcessStartFilter'
+    EventNamespace = 'root\cimv2'
     QueryLanguage = 'WQL'
-    Query         = 'SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName="notepad.exe"'
-  }
+    Query = 'SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName="notepad.exe"'
+}
 
-# Step 2: Consumer (WHAT to do)
-$consumer = Set-WmiInstance -Namespace root\subscription -Class CommandLineEventConsumer `
-  -Arguments @{
-    Name             = 'LaunchMalware'
-    CommandLineTemplate = 'C:\Temp\payload.exe'
-  }
+# 2. Create the event consumer (WHAT action to request).
+$consumer = New-CimInstance -Namespace root\subscription -ClassName CommandLineEventConsumer -Property @{
+    Name = 'LabProcessStartConsumer'
+    CommandLineTemplate = "$env:windir\System32\calc.exe"
+}
 
-# Step 3: Binding (connect them)
-$binding = Set-WmiInstance -Namespace root\subscription -Class __FilterToConsumerBinding `
-  -Arguments @{ Filter = $filter; Consumer = $consumer }
+# 3. Bind the filter and consumer (connect WHEN to WHAT).
+$binding = New-CimInstance -Namespace root\subscription -ClassName __FilterToConsumerBinding -Property @{
+    Filter = $filter
+    Consumer = $consumer
+}
 
-# Blue Team: Detect ALL WMI subscriptions
-Write-Host 'WMI Event Filters:'
-Get-WMIObject -Namespace root\subscription -Class __EventFilter |
-    Select Name, Query | Format-Table
+# 4. Blue Team: inventory the subscription objects.
+Get-CimInstance -Namespace root\subscription -ClassName __EventFilter |
+    Select-Object Name, EventNamespace, QueryLanguage, Query | Format-Table -Wrap
+Get-CimInstance -Namespace root\subscription -ClassName CommandLineEventConsumer |
+    Select-Object Name, CommandLineTemplate | Format-Table -Wrap
+Get-CimInstance -Namespace root\subscription -ClassName ActiveScriptEventConsumer |
+    Select-Object Name, ScriptingEngine, ScriptText | Format-Table -Wrap
+Get-CimInstance -Namespace root\subscription -ClassName __FilterToConsumerBinding |
+    Select-Object Filter, Consumer | Format-List
 
-Write-Host 'WMI Consumers:'
-Get-WMIObject -Namespace root\subscription -Class __EventConsumer |
-    Select Name, CommandLineTemplate, ScriptText | Format-Table
-
-# Cleanup (if lab)
-Get-WMIObject -Namespace root\subscription -Class __EventFilter |
-    Where-Object Name -eq 'SystemIdleFilter' | Remove-WmiObject
-Get-WMIObject -Namespace root\subscription -Class CommandLineEventConsumer |
-    Where-Object Name -eq 'LaunchMalware' | Remove-WmiObject
+# 5. Cleanup in the same session: remove binding FIRST, then consumer and filter.
+if ($binding) { Remove-CimInstance -InputObject $binding }
+if ($consumer) { Remove-CimInstance -InputObject $consumer }
+if ($filter) { Remove-CimInstance -InputObject $filter }
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+1. <b>Filter (WHEN):</b> <code>New-CimInstance</code> creates an <code>__EventFilter</code> in <code>root\subscription</code>. Its WQL query watches process-start events in <code>root\cimv2</code> and matches Notepad.
+2. <b>Consumer (WHAT):</b> Creates a <code>CommandLineEventConsumer</code> that launches Calculator when the filter matches. This is a harmless demonstration action, not a payload.
+3. <b>Binding (CONNECT):</b> Creates the association between the filter and consumer. Without the binding, the filter and consumer are not connected as a permanent subscription.
+4. <b>Expected output:</b> Three CIM instances are created and appear in the inventory queries. Starting Notepad in the disposable VM should trigger Calculator if the subscription is valid and policy permits it.
+5. <b>Next:</b> Verify the filter, consumer and binding names; inspect WMI-Activity Operational events and process-creation telemetry. Preserve the evidence before cleanup.
+6. <b>Cleanup:</b> Remove the binding first, then the consumer and filter. Verify that all three objects are gone.
+
+<b>If creation fails:</b> Check elevated permissions, namespace/class availability, WQL syntax, CIM provider support and whether an object with the same name already exists. Use <code>Get-CimClass</code> to inspect class properties; do not switch to legacy WMI v1 cmdlets in PowerShell 7.
+
+<b>Security note:</b> Permanent WMI subscriptions are a persistence mechanism. Keep this test isolated and remove every created object before restoring the VM snapshot.
 
 ---
 
@@ -5417,7 +6835,7 @@ Example: If app.exe in C:\Program Files\App\ uses version.dll,
          → App loads malware on every start!
 ```
 
-<b>What does it do?</b> Provides a visual reference for persistence technique 6 dll hijacking, showing the main components or relationships.
+<b>How to read the diagram:</b> A DLL hijack requires a target process to search a location an untrusted user can modify and then load the attacker-controlled library. Verify the actual load path with Process Monitor or configured Sysmon image-load events; inspect ACLs, signature and process identity.
 
 ```shell
 REM Find DLL hijacking opportunities (Blue Team diagnostic)
@@ -5425,7 +6843,7 @@ REM Look for applications loading DLLs from their own dir
 REM Use Process Monitor and filter for: Result = NAME NOT FOUND AND Path ends with .dll
 ```
 
-<b>What does it do?</b> Summarises the scenario or investigation sequence for persistence technique 6 dll hijacking; correlate actions, telemetry and response decisions rather than treating it as an executable command.
+<b>How to use the diagnostic note:</b> Process Monitor's <code>NAME NOT FOUND</code> result can reveal a failed DLL lookup, but it does not prove hijacking. Correlate the application launch, actual subsequent DLL load, search path, user-writable directory and process identity. Confirm with image-load telemetry and file signature/ACL review.
 
 ---
 
@@ -5516,7 +6934,13 @@ function Complete-PersistenceHunt {
 Complete-PersistenceHunt
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -5545,11 +6969,11 @@ Complete-PersistenceHunt
 - After removing one persistence mechanism, always scan ALL others
 
 > ➡️ <b>Next Module:</b> Privilege Escalation
+
 </details>
 
 <details>
 <summary>SUPPLEMENTARY MODULE 21 — WINDOWS INTERNALS FOR SECURITY — SUPPLEMENTARY NOTES</summary>
-
 
 <b>Use cases:</b> Additional process/DLL/token inspection examples and Sysinternals workflows; use this to deepen Module 11.
 
@@ -5577,7 +7001,7 @@ DLL Security Issues:
 └─ DLL Side-Loading: Legitimate app + malicious DLL with same name
 ```
 
-<b>What does it do?</b> Provides a visual reference for security context, showing the main components or relationships.
+<b>How to read the diagram:</b> Security context combines identity, groups, privileges, integrity and logon/session information used during access checks. When permission results are unexpected, compare the process token and target object's ACL rather than relying on the username alone.
 
 ```powershell
 # List DLLs loaded by a process
@@ -5599,7 +7023,12 @@ Get-Process | ForEach-Object {
 } | Where-Object {$_.DLL -like "*Temp*" -or $_.DLL -like "*AppData*"}
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -5624,7 +7053,7 @@ Low               | Protected processes (IE Enhanced Mode)
 Untrusted         | Highly restricted
 ```
 
-<b>What does it do?</b> Provides a quick reference for integrity levels; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Integrity levels (Low, Medium, High, System) influence write access between processes/objects. They are separate from group membership and privileges. Compare the process integrity label with the target object's label and ACL; an Administrator account may still run a Medium-integrity process.
 
 ```powershell
 # Check integrity level of running processes
@@ -5638,7 +7067,12 @@ Get-CimInstance Win32_Process | ForEach-Object {
 } | Format-Table
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -5673,7 +7107,7 @@ listdlls.exe processname       REM List DLLs
 strings.exe malware.exe        REM Extract strings from binary
 ```
 
-<b>What does it do?</b> Provides a quick reference for autoruns; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Autoruns inventories Windows auto-start extension points (logon entries, services, tasks, drivers and more). Review entry location, publisher/signature, image path, command line, user context and file ACL. Verify remaining entries rather than assuming they are malicious.
 
 ---
 
@@ -5705,7 +7139,12 @@ function Invoke-ProcessAudit {
 Invoke-ProcessAudit
 ```
 
-<b>What does it do?</b> Lists running processes and relevant identifiers, paths or parent-child relationships for host investigation.
+<b>Detailed walkthrough</b>
+
+- Windows enumerates current process objects and returns identifiers and available metadata such as image name, PID, parent PID, owner, path and command line.
+- <b>Expected output:</b> One row/object per process. Some properties may be blank or inaccessible without elevated rights; short-lived processes may exit before collection.
+- <b>Next:</b> For an unusual process, verify full path, signature/hash, parent process, user/integrity context, loaded modules, network connections and recent process-creation events.
+- <b>If a process is absent:</b> Check timing, permissions and whether the process exited. Use Security 4688 or Sysmon Event 1 for historical process creation if configured.
 
 ---
 
@@ -5730,11 +7169,11 @@ Invoke-ProcessAudit
 - Always verify process paths — legitimate Windows processes have known, standard locations
 
 > ➡️ <b>Next Module:</b> Persistence Techniques
+
 </details>
 
 <details>
 <summary>SUPPLEMENTARY MODULE 22 — WINDOWS REGISTRY — DEEP SECURITY GUIDE</summary>
-
 
 <b>Use cases:</b> Expanded registry query, permission and startup-location review for investigation and hardening.
 
@@ -5769,7 +7208,7 @@ REGISTRY ROOT HIVES
 └─ HKEY_CURRENT_CONFIG (HKCC)         Current hardware profile
 ```
 
-<b>What does it do?</b> Provides a visual reference for complete registry structure, showing the main components or relationships.
+<b>How to read the diagram:</b> Identify the correct hive, key and value. Distinguish per-user from machine-wide settings and note 32-bit/64-bit registry views. Record value name, type and data; a key's presence does not prove the related feature is enabled or active.
 
 ---
 
@@ -5795,7 +7234,13 @@ reg export "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" C:\run_backup.re
 reg import C:\run_backup.reg
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ```powershell
 # ===== QUERY =====
@@ -5820,7 +7265,13 @@ $watcher.Query = "SELECT * FROM RegistryValueChangeEvent WHERE Hive='HKEY_LOCAL_
 $watcher.Start()
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -5840,7 +7291,7 @@ HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce
 HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run
 ```
 
-<b>What does it do?</b> Provides a quick reference for persistence run keys; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Inspect common Run/RunOnce locations in HKCU and HKLM, including 32-bit/64-bit views where relevant. For each value, capture name, type, data, target file, signer/hash, write permissions and owner. If a value points to a missing file, preserve the reference and investigate before removing it.
 
 ### Persistence — Winlogon
 
@@ -5853,7 +7304,7 @@ HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
   ATTACK: Shell    = explorer.exe,C:\malware\shell.exe
 ```
 
-<b>What does it do?</b> Provides a quick reference for persistence winlogon; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Winlogon values affect interactive logon components and are security-sensitive. Compare Shell/Userinit and related values with the baseline for that OS build; record registry view/data, verify referenced binaries and ACLs, and correlate changes with registry auditing/Sysmon. Do not change these values on production endpoints.
 
 ### Persistence — Image File Execution Options
 
@@ -5863,7 +7314,7 @@ HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options
   Effect: Every time notepad.exe runs, malware runs instead!
 ```
 
-<b>What does it do?</b> Provides a visual reference for persistence image file execution options, showing the main components or relationships.
+<b>How to read the diagram:</b> Image File Execution Options (IFEO) can influence how a named executable starts. Review the exact image-name subkey, values such as debugger settings, write permissions and modifying process. Validate legitimate debugging/monitoring software before classifying as persistence.
 
 ### Credential Storage
 
@@ -5877,7 +7328,13 @@ reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Defaul
 reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultUserName
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -5899,7 +7356,13 @@ REM Cleanup!
 reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "WindowsUpdateHelper" /f
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -5956,7 +7419,13 @@ function Invoke-RegistryPersistenceDetector {
 Invoke-RegistryPersistenceDetector
 ```
 
-<b>What does it do?</b> Queries Registry keys and values to inspect configuration, startup entries and security-related settings.
+<b>Detailed walkthrough</b>
+
+- Windows opens the requested hive/key and returns matching subkeys or values that the current identity is allowed to read.
+- <b>Expected output:</b> Key path, value name, registry type (for example REG\_SZ, REG\_DWORD or REG\_EXPAND\_SZ) and data. A missing value can mean it is not configured; it does not always mean the feature is absent.
+- <b>Next:</b> Record the exact hive, key, value name/type/data and registry view. For a startup-related value, resolve the referenced executable/script, inspect its signature/hash and file ACL, and identify who can modify the registry key.
+- <b>If no output/access denied:</b> Check path spelling, hive, 32-bit/64-bit view, current-user vs machine scope, permissions and whether the key exists. Use <code>reg query</code> or <code>Get-ItemProperty</code> for an alternative read-only view.
+- <b>Caution:</b> Registry values can be centrally managed by Group Policy or MDM. Do not edit/delete a value before identifying its purpose and preserving evidence.
 
 ---
 
@@ -5985,11 +7454,11 @@ Invoke-RegistryPersistenceDetector
 - Always use the full registry persistence scanner during incident response
 
 > ➡️ <b>Next Module:</b> Users, Groups & Privileges
+
 </details>
 
 <details>
 <summary>MODULE 23 — FINAL SOC LAB CAPSTONE & ATTACK-SIMULATION PROJECT</summary>
-
 
 <quote color="yellow_bg">
 <b>Use case:</b> Apply the course in a disposable Windows VM: prepare telemetry, run controlled local simulations, collect events, correlate evidence and write an incident report.
@@ -6024,7 +7493,7 @@ Build an isolated SOC lab, simulate selected Windows attack behaviours, detect t
 └──────────────────────────────────────────────┘
 ```
 
-<b>What does it do?</b> Provides a visual reference for lab infrastructure, showing the main components or relationships.
+<b>How to read the lab layout:</b> Confirm VM roles, virtual network boundaries, IP addressing, time synchronisation and log-collection path. Test that benign events reach the SIEM before generating test activity. Keep snapshots and a cleanup checklist.
 
 ---
 
@@ -6074,7 +7543,13 @@ Write-Host '`n=== SETUP COMPLETE ===' -ForegroundColor Green
 Write-Host 'Your lab is ready for the attack simulation!' -ForegroundColor Cyan
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -6092,7 +7567,13 @@ ipconfig /all
 netstat -ano
 ```
 
-<b>What does it do?</b> Lists the current identity, local accounts, group membership or assigned privileges for access review.
+<b>Detailed walkthrough</b>
+
+- Windows resolves the current logon token or queries the local account database, then returns the requested user/group/privilege fields.
+- <b>Expected output:</b> Account name/SID, group names/SIDs, enabled/disabled privileges and sometimes account status or last-logon metadata.
+- <b>Interpretation:</b> Group membership is not identical to effective access. Nested groups, deny rights, UAC filtering, local/domain scope and token state can change what the account can do.
+- <b>Next:</b> If the identity is privileged, verify whether the current process is elevated; inspect effective group membership and the target object's ACL before concluding access.
+- <b>If missing/denied:</b> Check whether the cmdlet is available on this OS, whether the account is local or domain-based, and whether you have read permissions. Use <code>whoami /all</code>, <code>net user</code> or <code>Get-LocalUser</code> as appropriate.
 
 ### Stage 2: Credential Attack (Brute Force Simulation)
 
@@ -6105,7 +7586,7 @@ net use \\localhost\IPC$ /user:Administrator BadPass004
 net use \\localhost\IPC$ /user:Administrator BadPass005
 ```
 
-<b>What does it do?</b> Provides a quick reference for stage 2 credential attack brute force simulation; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> This is a lab scenario, not a command to run against real accounts. Generate only a small controlled set of failed logons against an isolated test account, then identify event source, account, source address, logon type and time pattern. Stop if lockout thresholds or production identities are involved.
 
 ### Stage 3: Malware Execution
 
@@ -6118,7 +7599,16 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload)
 powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encoded
 ```
 
-<b>What does it do?</b> Runs a PowerShell check or automation routine for stage 3 malware execution. Review the parameters, permissions and output before using it on a real endpoint.
+<b>Detailed walkthrough</b>
+
+1. <b>Payload:</b> <code>$payload</code> contains a harmless command that prints a marker and waits briefly. It does not download a file or change system configuration.
+2. <b>Encoding:</b> <code>GetBytes(...Unicode...)</code> converts the text to UTF-16LE bytes; <code>ToBase64String</code> encodes those bytes for the PowerShell <code>-EncodedCommand</code> parameter.
+3. <b>Launch:</b> <code>powershell.exe</code> starts a child PowerShell process. <code>-WindowStyle Hidden</code> and <code>-ExecutionPolicy Bypass</code> are included to create observable command-line indicators for the lab; they are not recommended settings for normal administration.
+4. <b>Expected output:</b> The visible marker may not appear because the child window is hidden. The process should exit after the short sleep.
+5. <b>Next:</b> Check Event 4104 for processed script-block content if Script Block Logging was enabled. Check Security 4688 or Sysmon Event 1 for the process command line if collection was configured.
+6. <b>If no events:</b> Verify the command ran, time range and channel; confirm Script Block Logging, process-creation auditing/command-line inclusion and Sysmon Event 1 collection. A missing event does not prove the command did not run.
+
+<b>Safety:</b> Run only in a disposable, isolated VM. Restore the snapshot after collecting evidence.
 
 ### Stage 4: Persistence
 
@@ -6133,7 +7623,13 @@ REM Registry persistence (generates Sysmon Event 13)
 reg add "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SvcUpdate" /t REG_SZ /d "C:\Temp\update.bat" /f
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ### Stage 5: Lateral Movement Simulation
 
@@ -6143,7 +7639,7 @@ net use \\127.0.0.1\IPC$ /user:proj_svc *
 net use \\127.0.0.1\IPC$ /delete
 ```
 
-<b>What does it do?</b> Provides a quick reference for stage 5 lateral movement simulation; use the surrounding explanation for context and prerequisites.
+<b>How to use this block:</b> Treat this as a lab-only model of remote administration. Identify protocol/service, authenticated account, source/destination hosts, remote process/service/task and resulting event trail. Validate permissions and telemetry; do not execute against hosts outside the lab.
 
 ### Stage 6: Lab cleanup
 
@@ -6152,7 +7648,13 @@ net user proj_svc /delete
 reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SvcUpdate" /f
 ```
 
-<b>What does it do?</b> Reads or changes Registry configuration. Write and delete operations can affect startup or system behaviour; use a disposable VM and document cleanup.
+<b>Detailed walkthrough</b>
+
+- <b>Read/query:</b> Windows opens the requested registry key and returns values/subkeys permitted to the current identity. A missing key/value can mean it is not configured, not that the feature is absent.
+- <b>Write/create/delete:</b> Changes persistent configuration. Run-key, service, Winlogon and policy locations have different purposes and access requirements; a change can affect logon or system startup.
+- <b>Expected output:</b> Key/value names, data types and values; write operations may return little or no output on success.
+- <b>Next:</b> Re-query the exact key, confirm the value type/data, check both 32-bit and 64-bit registry views where relevant, and inspect the process/account responsible for changes.
+- <b>If access denied/missing:</b> Check hive, path, elevation requirement, registry view and whether Group Policy/MDM manages the setting. Do not modify production policy as a troubleshooting step.
 
 ---
 
@@ -6160,49 +7662,104 @@ reg delete "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "SvcUpdate" /
 
 ```powershell
 # Full attack detection script
-$simStart = Read-Host 'Enter simulation start time (YYYY-MM-DD HH:MM:SS)'
-$startTime = [datetime]::Parse($simStart)
+$simStart = Read-Host 'Enter simulation start time (yyyy-MM-dd HH:mm:ss)'
+$startTime = [datetime]::ParseExact($simStart, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
 $outputDir = "C:\ProjectIR_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
 New-Item -ItemType Directory -Path $outputDir | Out-Null
 
-Write-Host '=== DETECTING ATTACK STAGES ===' -ForegroundColor Red
+Write-Host '=== COLLECTING WINDOWS TRIAGE EVIDENCE ===' -ForegroundColor Cyan
 
-# Stage 1: Brute force
+# Failed logon evidence (not a brute-force verdict by itself)
 $bruteForce = Get-WinEvent -FilterHashtable @{
     LogName='Security'; Id=4625; StartTime=$startTime
 } -EA SilentlyContinue
-Write-Host "Stage 2 - Brute Force: $($bruteForce.Count) failed logins" -ForegroundColor Yellow
+Write-Host "Failed logon events (4625): $($bruteForce.Count)" -ForegroundColor Yellow
 $bruteForce | Select-Object TimeCreated, Message | Export-Csv "$outputDir\brute_force.csv" -NoTypeInformation
 
-# Stage 2: Malware execution
-$malware = Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' -EA SilentlyContinue |
-  Where-Object { $_.Id -eq 4104 -and $_.TimeCreated -ge $startTime -and
-    ($_.Message -like '*EncodedCommand*' -or $_.Message -like '*Bypass*') }
-Write-Host "Stage 3 - Malware PS Events: $($malware.Count)" -ForegroundColor Yellow
-$malware | Select-Object TimeCreated, Message | Export-Csv "$outputDir\powershell_attacks.csv" -NoTypeInformation
+# Evidence source 1: PowerShell script-block content (Event 4104).
+# Event 4104 contains processed script content, not necessarily the original
+# powershell.exe -EncodedCommand argument. Treat keyword matches as leads.
+$scriptIndicators = 'DownloadString|Invoke-Expression|\bIEX\b|FromBase64String|Start-BitsTransfer|Invoke-WebRequest'
+$scriptChannels = @('Microsoft-Windows-PowerShell/Operational', 'PowerShellCore/Operational')
+$allScriptEvents = foreach ($channel in $scriptChannels) {
+    if (Get-WinEvent -ListLog $channel -ErrorAction SilentlyContinue) {
+        Get-WinEvent -FilterHashtable @{ LogName=$channel; Id=4104; StartTime=$startTime } -ErrorAction SilentlyContinue
+    }
+}
+$scriptEvents = @($allScriptEvents | Where-Object { $_.Message -match $scriptIndicators })
+Write-Host "PowerShell script-block leads: $($scriptEvents.Count)" -ForegroundColor Yellow
+$scriptEvents | Select-Object TimeCreated, Id, Message | Export-Csv "$outputDir\powershell_scriptblocks.csv" -NoTypeInformation
 
-# Stage 3: Backdoor account
-$accounts = Get-WinEvent -FilterHashtable @{
-    LogName='Security'; Id=4720,4728,4726; StartTime=$startTime
-} -EA SilentlyContinue
-Write-Host "Stage 4 - Account Events: $($accounts.Count)" -ForegroundColor Yellow
-$accounts | Select-Object TimeCreated, Id, Message | Export-Csv "$outputDir\account_events.csv" -NoTypeInformation
+# Evidence source 2: Process creation (Event 4688), including command line
+# only when process-creation auditing and command-line inclusion are enabled.
+$processEvents = Get-WinEvent -FilterHashtable @{
+    LogName='Security'; Id=4688; StartTime=$startTime
+} -ErrorAction SilentlyContinue
+$encodedLaunches = foreach ($event in $processEvents) {
+    $xml = [xml]$event.ToXml()
+    $fields = @{}
+    foreach ($item in $xml.Event.EventData.Data) {
+        $fields[[string]$item.Name] = [string]$item.'#text'
+    }
+    if ($fields.NewProcessName -match '(?i)\\(powershell|pwsh)\.exe$' -and
+        $fields.CommandLine -match '(?i)-enc(odedcommand)?\b') {
+        [PSCustomObject]@{ TimeCreated=$event.TimeCreated; User=$fields.SubjectUserName;
+            Image=$fields.NewProcessName; CommandLine=$fields.CommandLine }
+    }
+}
+Write-Host "Encoded PowerShell process-launch leads: $(@($encodedLaunches).Count)" -ForegroundColor Yellow
+$encodedLaunches | Export-Csv "$outputDir\encoded_process_launches.csv" -NoTypeInformation
 
-# Stage 4: Registry persistence
-$regEvents = Get-WinEvent -LogName 'Microsoft-Windows-Sysmon/Operational' -EA SilentlyContinue |
-  Where-Object { $_.Id -eq 13 -and $_.TimeCreated -ge $startTime -and $_.Message -like '*Run*' }
-Write-Host "Stage 4 - Registry Persistence: $($regEvents.Count) events" -ForegroundColor Yellow
+# Evidence source 3: Account and group changes. These event IDs have
+# different meanings; review the event fields before classifying an action.
+$accountChanges = Get-WinEvent -FilterHashtable @{
+    LogName='Security'; Id=4720,4726,4728,4732; StartTime=$startTime
+} -ErrorAction SilentlyContinue
+Write-Host "Account/group change events: $($accountChanges.Count)" -ForegroundColor Yellow
+$accountChanges | Select-Object TimeCreated, Id, Message | Export-Csv "$outputDir\account_group_events.csv" -NoTypeInformation
 
-# Stage 5: Network logons
-$netLogons = Get-WinEvent -FilterHashtable @{
+# Evidence source 4: Sysmon Registry value-set events (Event 13).
+# This is available only when Sysmon is installed and this event is included.
+$regEvents = Get-WinEvent -FilterHashtable @{
+    LogName='Microsoft-Windows-Sysmon/Operational'; Id=13; StartTime=$startTime
+} -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match '(?i)CurrentVersion\\Run|\\Winlogon|\\Services' }
+Write-Host "Registry persistence review leads: $($regEvents.Count)" -ForegroundColor Yellow
+$regEvents | Select-Object TimeCreated, Id, Message | Export-Csv "$outputDir\registry_events.csv" -NoTypeInformation
+
+# Evidence source 5: Successful network logons (4624, LogonType 3).
+# Parse structured EventData rather than matching rendered message text.
+$networkLogons = foreach ($event in (Get-WinEvent -FilterHashtable @{
     LogName='Security'; Id=4624; StartTime=$startTime
-} -EA SilentlyContinue | Where-Object { $_.Message -like '*Logon Type:*3*' }
-Write-Host "Stage 5 - Network Logons: $($netLogons.Count)" -ForegroundColor Yellow
+} -ErrorAction SilentlyContinue)) {
+    $xml = [xml]$event.ToXml()
+    $logonType = ($xml.Event.EventData.Data | Where-Object Name -eq 'LogonType').'#text'
+    if ([string]$logonType -eq '3') {
+        [PSCustomObject]@{ TimeCreated=$event.TimeCreated; Id=$event.Id; Message=$event.Message }
+    }
+}
+Write-Host "Successful network logons (Type 3): $(@($networkLogons).Count)" -ForegroundColor Yellow
+$networkLogons | Export-Csv "$outputDir\network_logons.csv" -NoTypeInformation
 
 Write-Host "`nAll evidence exported to: $outputDir" -ForegroundColor Green
 ```
 
-<b>What does it do?</b> Navigates, inventories or modifies files and directories. Confirm the target path before running any command that creates, moves or deletes data.
+<b>Detailed walkthrough — detection script</b>
+
+1. <b>Time window:</b> <code>ParseExact</code> validates the requested timestamp using a fixed format; the timestamp is then used to filter every event query. The output folder is created with a unique timestamp.
+2. <b>Failed logons:</b> Event 4625 records failed logons. The count is not automatically a brute-force verdict; inspect account, source, logon type and failure status.
+3. <b>PowerShell:</b> Event 4104 contains processed script-block content when logging is enabled. The script searches selected suspicious strings; these are investigation leads, not proof. The original <code>-EncodedCommand</code> argument is better checked in Event 4688 or Sysmon Event 1 when command-line collection is configured.
+4. <b>Process creation:</b> The script parses Event 4688 XML and checks PowerShell process image/command-line fields. If command-line inclusion was not enabled before the event, the field may be empty.
+5. <b>Account/group changes:</b> 4720 = user created; 4726 = user deleted; 4728 = member added to a global security group; 4732 = member added to a local security group. Review event fields before calling an account a backdoor.
+6. <b>Registry/network:</b> Sysmon 13 is a registry value-set event and depends on Sysmon configuration. Security 4624 LogonType 3 is a successful network logon, not proof of lateral movement.
+
+<b>Expected output:</b> CSV files in the timestamped folder. A file may be empty if no matching event occurred, the source was not enabled, or the event has rolled out of retention.
+
+<b>Next:</b> Validate each lead in the raw event record. Correlate timestamp, account, source/destination, process and host. Record confirmed facts separately from hypotheses.
+
+<b>If no results:</b> Check the start time/time zone, event channel, permissions, audit policy, command-line inclusion, Sysmon installation/configuration and retention. An empty result does not prove the activity did not occur.
+
+<b>Scope limitation:</b> This script collects selected telemetry; it does not automatically detect all simulated stages, determine intent or prove compromise. Reconnaissance must be assessed from the available process/command telemetry.
 
 ---
 
@@ -6217,19 +7774,17 @@ Incident ID   : IR-FINAL-PROJECT-001
 Analyst       : [Your Name]
 Date          : [Date]
 Target System : [Your VM hostname]
-Severity      : HIGH (Simulated)
+Severity      : [Assigned severity after evidence review]
 
 EXECUTIVE SUMMARY
 ────────────────────────────────────────────────────
-A simulated attack was conducted on [hostname] to test
-detection capabilities. All 6 attack stages were
-successfully detected using Windows Event Logs + Sysmon.
+A controlled lab simulation was conducted on [hostname]. For each stage, record one status: DETECTED / NOT DETECTED / INCONCLUSIVE / NOT COLLECTED. Cite the exact event source, event ID, timestamp and supporting fields. Do not claim successful detection unless the evidence was actually observed.
 
 ATTACK TIMELINE
 ────────────────────────────────────────────────────
 [Time] Recon: systeminfo, whoami, netstat run
 [Time] Brute Force: [N] x Event 4625 (failed logins)
-[Time] Execution: powershell.exe -EncodedCommand (Event 4104)
+[Time] Execution: process creation shows -EncodedCommand (Security 4688 or Sysmon 1, if command-line collection is enabled); Event 4104 contains processed script-block content
 [Time] Persistence: proj_svc account created (Event 4720)
 [Time] Persistence: reg Run key added (Sysmon Event 13)
 [Time] Lateral: Network logon (Event 4624 Type 3)
@@ -6237,29 +7792,36 @@ ATTACK TIMELINE
 
 KEY FINDINGS
 ────────────────────────────────────────────────────
-1. Brute force: [N] failures detected
-2. Encoded PS: Successfully decoded and identified
-3. Account: proj_svc backdoor found and removed
-4. Registry: Run key identified via Sysmon
+1. Failed logons: [count, logon type, account, source, interpretation]
+2. PowerShell: [4104 script-block findings and/or 4688/Sysmon 1 process evidence]
+3. Account/group changes: [event ID, subject, target, action, validation]
+4. Registry: [Sysmon 13 finding, target path/value, validation]
+5. Network logons: [4624 type, source/destination, account, context]
 
 REMEDIATION STEPS TAKEN
 ────────────────────────────────────────────────────
-1. Deleted backdoor account proj_svc
-2. Removed malicious Run registry key
-3. Reset target account passwords
-4. Verified no other persistence remains
-5. Ran complete persistence hunt script
+1. [ ] Account/group cleanup completed and verified (record exact account and event evidence)
+2. [ ] Test Run value removed and re-queried (lab only)
+3. [ ] Credentials rotated if required by the exercise owner
+4. [ ] Persistence review completed within the defined scope; list checks and limitations
+5. [ ] Evidence preserved and cleanup verified
 
 LESSONS LEARNED
 ────────────────────────────────────────────────────
-1. Sysmon detected attack stages Windows logs missed
-2. Encoded commands must be decoded before analysis
-3. Account deletion (4726) still reveals prior access
-4. Comprehensive persistence sweep is mandatory in IR
+1. [What telemetry worked, and what was not enabled?]
+2. [Which event fields supported or contradicted the hypothesis?]
+3. [What evidence gaps or false positives were identified?]
+4. [What control or collection improvement is justified by the findings?]
 ════════════════════════════════════════════════════
 ```
 
-<b>What does it do?</b> Displays or tests Windows network configuration, routes, ports or connections for host enumeration and troubleshooting.
+<b>Detailed walkthrough</b>
+
+- <b>Configuration commands</b> read interface addresses, DNS servers and gateway settings; route commands show how Windows chooses a next hop.
+- <b>Connection commands</b> show TCP state, local/remote endpoints and often the owning PID. A listening socket means a process is accepting connections; an established socket means a connection currently exists.
+- <b>Expected output:</b> Interface/IP rows, route entries, DNS values, TCP states and process IDs. A port number alone does not identify the service.
+- <b>Next:</b> For a listening port, map PID → process path/command line → service/account → firewall rule → executable ACL. For an outbound connection, map PID → process → parent → destination → DNS and event telemetry.
+- <b>If no output:</b> Check local permissions, correct host, address family (IPv4/IPv6), connection state and whether the socket existed at collection time. Re-run promptly because connections can be short-lived.
 
 ---
 
@@ -6270,8 +7832,8 @@ LESSONS LEARNED
 | Lab setup verified (Sysmon + PS logging + auditing) | 20 |
 | All 6 attack stages simulated | 20 |
 | Brute force detected with event IDs cited | 15 |
-| PowerShell attack detected + command decoded | 15 |
-| Backdoor account found and removed | 10 |
+| PowerShell execution evidence correlated across script/process telemetry | 15 |
+| Account/group changes correctly identified and validated | 10 |
 | Registry persistence detected | 10 |
 | Incident report complete and professional | 10 |
 | <b>TOTAL</b> | <b>100</b> |
@@ -6292,16 +7854,539 @@ LESSONS LEARNED
 | Incident response | Containment rationale, cleanup record and incident report |
 
 <i>Always use these skills ethically, only in authorized environments.</i>
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 24 — WINDOWS ACTIVE DIRECTORY ENUMERATION & KERBEROS</summary>
+
+<b>Purpose:</b> Add Windows-domain assessment paths from the separate eCPPT notes that were missing from the main Windows reference. Repeated local service, scheduled-task, token and registry checks remain in the existing modules.
+
+> <b>Scope:</b> Use only an authorised domain lab. Commands marked Kali run from the assessment workstation; Windows commands run on a domain-joined host.
+
+## 1. Confirm domain context
+
+```powershell
+whoami /upn
+whoami /groups
+$env:USERDNSDOMAIN
+nltest /dsgetdc:$env:USERDNSDOMAIN
+Get-CimInstance Win32_ComputerSystem |
+    Select-Object Name, Domain, PartOfDomain
+```
+
+<b>Process:</b> <code>whoami /upn</code> returns the current user's UPN when available; <code>whoami /groups</code> lists token group SIDs; <code>$env:USERDNSDOMAIN</code> reads the logon domain variable; <code>nltest</code> asks Windows locator for a domain controller; CIM reports the computer's join state.
+
+<b>Expected output:</b> UPN (or none for a local account), group list, DNS domain, DC details and <code>PartOfDomain</code>.
+
+<b>Next:</b> Record the domain/forest and DC, then follow the approved AD enumeration path. Compare the logon domain with the computer's joined domain.
+
+<b>If blank/error:</b> A local account/workgroup host may have no domain value/DC. Check DNS, VPN, secure channel, time synchronisation and permissions.
+
+## 2. SMB enumeration
+
+```bash
+nxc smb TARGET
+nxc smb TARGET -u USER -p 'PASSWORD' --shares
+smbclient -L //TARGET/ -U USER
+```
+
+<b>Process:</b> <code>nxc smb TARGET</code> fingerprints the SMB service; the second command authenticates with the supplied lab account and requests share enumeration; <code>smbclient -L</code> provides an independent share-listing view.
+
+<b>Expected output:</b> Host/SMB details and share names with access indications. A listed share does not prove every folder/file is readable or writable.
+
+<b>Next:</b> Validate only approved shares and paths, then assess share permissions and NTFS ACLs as separate layers. Record which account was used; do not copy unnecessary sensitive files.
+
+<b>If authentication/listing fails:</b> Check target/port, DNS, SMB dialect/signing, credentials, lockout policy and whether anonymous listing is disabled. Do not try guessed passwords.
+
+<b>Review:</b> Share name, access level, sensitive files, write permissions and whether guest/anonymous access is permitted.
+
+## 3. LDAP enumeration
+
+```bash
+ldapsearch -x -H ldap://DC_IP -b 'DC=DOMAIN,DC=LOCAL' '(objectClass=user)' sAMAccountName
+```
+
+<b>Process:</b> <code>ldapsearch</code> connects to the LDAP server, searches beneath the base DN, applies <code>(objectClass=user)</code> and requests <code>sAMAccountName</code>. The <code>-x</code> switch selects simple authentication mode; without bind credentials this is an anonymous query attempt.
+
+<b>Expected output:</b> Matching directory entries/account names, or a bind/permission error.
+
+<b>Next:</b> Replace the sample base DN with the target domain's actual DN and use only the authentication method permitted by the lab.
+
+<b>If no entries/error:</b> Check DC reachability, port 389/636, base DN, bind requirements, TLS settings and search permissions. Anonymous bind may be disabled by design.
+
+## 4. Kerberos assessment
+
+### AS-REP roasting
+
+```bash
+GetNPUsers.py DOMAIN/ -dc-ip DC_IP -usersfile users.txt -format hashcat
+```
+
+<b>Process:</b> Impacket sends Kerberos requests for the supplied usernames to the specified DC. Accounts configured without pre-authentication may return AS-REP response material.
+
+<b>Expected output:</b> Usernames and response material only for accounts meeting that configuration condition. No output may simply mean none were found in the supplied list.
+
+<b>Next:</b> Record the affected account/configuration and recommend enabling pre-authentication. Protect any returned material as sensitive evidence; password testing requires explicit authorisation.
+
+<b>If no output/error:</b> Verify domain format, DC IP, DNS/time, user-list quality, tool version and network reachability. An empty result does not prove all accounts are secure.
+
+### Kerberoasting
+
+```bash
+GetUserSPNs.py DOMAIN/USER:'PASSWORD' -dc-ip DC_IP -request
+```
+
+<b>Process:</b> Impacket authenticates with the supplied lab account, queries AD for SPN-bearing accounts and requests service tickets for eligible SPNs.
+
+<b>Expected output:</b> SPN/account details and ticket material for matching service accounts. An SPN alone does not prove a weak password or privilege path.
+
+<b>Next:</b> Review service-account ownership, password management (prefer gMSA), privileges and whether the SPN is still required. Protect ticket material; offline password testing requires explicit approval.
+
+<b>If no output/error:</b> Check credentials, domain/DC details, SPN presence, permissions, DNS/time and tool compatibility. The domain may have no eligible SPN-bearing accounts.
+
+<b>Important distinctions</b>
+
+- AS-REP roasting targets accounts with Kerberos pre-authentication disabled.
+- Kerberoasting targets service accounts with registered SPNs; it does not require the service-account password to be known.
+- A returned hash/ticket is not a plaintext password. Protect it as sensitive evidence.
+- A successful offline crack does not automatically grant access; validate the account, scope and permitted service.
+
+## 5. Password policy
+
+```bash
+nxc smb TARGET -u USER -p 'PASSWORD' --pass-pol
+```
+
+<b>Process:</b> NetExec queries the SMB/domain policy interface using the authorised account. It does not test passwords or change policy.
+
+<b>Expected output:</b> Domain password and lockout policy fields where the account and server permit disclosure.
+
+<b>Next:</b> Record minimum length/history/age and lockout threshold/duration. Align any approved authentication test with those limits.
+
+<b>If unavailable:</b> Check DC reachability, authentication and permissions; use an approved AD policy query/RSAT method. Do not guess passwords to work around access denial.
+
+## 6. BloodHound collection and path validation
+
+```bash
+bloodhound-python -u USER -p 'PASSWORD' -d DOMAIN -ns DC_IP -c All
+```
+
+<b>Process:</b> The collector authenticates to the domain, queries supported directory objects/relationships and writes collection files for BloodHound. <code>-c All</code> requests the collector's broad collection set; actual coverage depends on version and permissions.
+
+<b>Expected output:</b> Collection files and status messages. Collection does not prove that every graph edge is exploitable.
+
+<b>Next:</b> Import into a compatible BloodHound version, review high-impact paths and manually verify each edge against current ACLs, group membership, delegation and host reachability.
+
+<b>If collection fails:</b> Check DNS/DC discovery, credentials, LDAP/SMB/RPC reachability, clock sync, tool compatibility and read permissions. Do not broaden permissions just to force collection.
+
+<b>Assessment sequence</b>
+
+```txt
+Domain and DC
+→ users, groups and computers
+→ SMB shares and LDAP data
+→ SPNs and Kerberos configuration
+→ ACLs and delegation
+→ BloodHound relationship review
+→ shortest plausible path
+→ validate each permission edge
+→ test only the confirmed lab path
+```
+
+<b>How to follow the flow:</b> Confirm domain/DC first; enumerate identities and computers; inspect SMB/LDAP/Kerberos; review ACLs/delegation; then use BloodHound to prioritise plausible relationships. Validate every edge against current permissions and prerequisites before testing.
+
+<b>Expected result:</b> A documented path with principal, target object, exact right, required context, reachable host and impact. A graph relationship alone is not proof of exploitation.
+
+<b>What to verify in a graph</b>
+
+- Which principal has the permission?
+- What exact object or right does the edge represent?
+- Are there prerequisites such as group membership, a logon right or a reachable host?
+- Does the path still exist after checking current group membership and ACLs?
+- A graph edge is a lead to verify, not proof that exploitation will work.
+
+## 7. Remote access checks
+
+```bash
+nxc winrm TARGET -u USER -p 'PASSWORD'
+nxc rdp TARGET -u USER -p 'PASSWORD'
+```
+
+<b>Process:</b> NetExec attempts authentication against WinRM and RDP using the supplied lab account. These are authentication checks; they do not by themselves create a shell or prove authorisation to administer the host.
+
+<b>Expected output:</b> Service availability and whether the account authenticated, subject to protocol/policy.
+
+<b>Next:</b> Verify allowed groups, endpoint/session rights, NLA/MFA, source restrictions and audit events. Use only the explicitly authorised account/host pair.
+
+<b>If it fails:</b> Separate network/service failure from authentication failure and authorisation denial. Check lockout policy and stop repeated attempts.
+
+## 8. Pass-the-Hash and Pass-the-Ticket
+
+- <b>Pass-the-Hash (PtH):</b> Uses NTLM hash material for authentication where the target protocol and account permit it; the hash is not converted into a plaintext password.
+- <b>Pass-the-Ticket (PtT):</b> Uses Kerberos ticket material in the matching logon/session context.
+- Both require valid material, a compatible authentication path and explicit lab authorisation. Document the source and scope of the material.
+
+## 9. Local Windows enumeration tools
+
+- <b>WinPEAS:</b> Automated Windows configuration checks that produce privilege-escalation leads.
+- <b>Seatbelt:</b> Focused collection of Windows host and security configuration information.
+- Treat both as lead generators. Confirm service permissions, executable paths, ACLs, token privileges and policy settings with native Windows commands before reporting a finding.
+
+## 10. Evidence checklist
+
+- Domain name, domain controller and current identity
+- SMB hosts, share names and actual read/write access
+- LDAP query scope and returned account attributes
+- SPNs and Kerberos pre-authentication findings
+- BloodHound collection time and the exact relationship path
+- Remote-access protocol and authentication result
+- Evidence of each prerequisite and the final impact
+
+<b>Source alignment:</b> Consolidated from [07 — Windows Privilege Escalation](https://app.notion.com/p/42d7cb933e3180a6b42df5af1e71ed6a), [08 — Active Directory](https://app.notion.com/p/42d7cb933e3180ba9225fb6738e0400f) and [09 — Post-Exploitation](https://app.notion.com/p/42d7cb933e3180d8b801ced9e8335d89) under abt\_linux\_and\_exploits. Repeated local checks remain in the existing Windows modules.
+
+<b>Credential handling:</b> The password strings in examples are placeholders only. Avoid putting real passwords in shell history or command-line arguments; use a supported prompt or secure credential method where available.
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 25 — WINDOWS WEB SERVER & IIS SECURITY</summary>
+
+<b>Purpose:</b> Add the Windows-specific web-server and application testing material from OWASP Web Security Testing Guide (WSTG) v4.2. Focus on IIS, Windows path handling, application-pool identity, uploads, command execution and Microsoft SQL Server integration.
+
+> <b>Scope:</b> Assess only the assigned lab application and hosts. Use harmless test files and non-destructive validation. Do not retrieve real secrets or run destructive commands.
+
+## 1. Identify IIS and the application surface
+
+```powershell
+Get-Service W3SVC,WAS -ErrorAction SilentlyContinue
+Get-ChildItem 'C:\inetpub' -Force -ErrorAction SilentlyContinue
+& "$env:windir\System32\inetsrv\appcmd.exe" list site
+& "$env:windir\System32\inetsrv\appcmd.exe" list app
+& "$env:windir\System32\inetsrv\appcmd.exe" list apppool
+```
+
+<b>Process:</b> <code>Get-Service</code> checks the IIS World Wide Web Publishing Service (W3SVC) and Windows Process Activation Service (WAS). <code>Get-ChildItem</code> inventories the default IIS content root. <code>appcmd list</code> queries configured sites, applications and application pools.
+
+<b>Expected output:</b> Service state, visible <code>C:\inetpub</code> entries, site bindings/IDs, application paths and pool names.
+
+<b>Next:</b> Map each site to its physical path and application pool; then inspect the pool identity, configuration and NTFS ACLs. Do not assume the default web root is in use.
+
+<b>If missing/no output:</b> Check whether IIS is installed, whether <code>appcmd.exe</code> exists, whether the shell is elevated enough to read configuration and whether custom site paths are configured.
+
+<b>Common locations</b>
+
+| Location | Why it matters |
+| --- | --- |
+| <code>C:\inetpub\wwwroot</code> | Common default web root; actual site paths may differ |
+| <code>%windir%\System32\inetsrv\config\applicationHost.config</code> | IIS server-level configuration |
+| Site-specific <code>web.config</code> | [ASP.NET](http://ASP.NET) application configuration; may contain sensitive settings |
+| <code>%SystemDrive%\inetpub\logs\LogFiles</code> | Common default IIS log location |
+| <code>C:\Windows\System32\inetsrv\</code> | IIS administration binaries and configuration |
+
+Do not assume these defaults are in use. Confirm the configured physical path, virtual directories and log directory for each site.
+
+## 2. Application-pool identity and NTFS permissions
+
+```powershell
+& "$env:windir\System32\inetsrv\appcmd.exe" list apppool /text:*
+icacls 'C:\inetpub\wwwroot'
+icacls 'C:\inetpub\wwwroot\web.config'
+```
+
+<b>Process:</b> <code>appcmd list apppool /text:*</code> returns detailed pool settings. <code>icacls</code> reads NTFS permissions for the example web root and its <code>web.config</code>; it does not show the complete effective access across all parent folders or share layers.
+
+<b>Expected output:</b> Pool identity/runtime settings and ACL entries (principal, rights and inheritance) for the two paths.
+
+<b>Next:</b> Compare pool identity with required file access. Check parent-folder ACLs, upload directories, application binaries and whether low-privileged users can modify content executed by IIS.
+
+<b>If path missing:</b> Resolve the actual physical path from the site configuration. Do not assume the default path.
+
+<b>Review</b>
+
+- Identify the application-pool identity (for example, an ApplicationPoolIdentity virtual account or a configured service account).
+- Determine whether the pool has only the file and directory rights it needs.
+- Check whether low-privileged users can modify the web root, application binaries, scripts or configuration.
+- Check write permissions on parent directories as well as individual files.
+- Separate upload/storage directories from executable application content.
+
+<b>Finding rule:</b> A writable web directory alone is not automatically remote code execution. Confirm which identity can write, what content is written, whether IIS maps it to an executable handler and whether the file can be requested.
+
+## 3. Review IIS and [ASP.NET](http://ASP.NET) configuration safely
+
+```powershell
+$paths = @(
+    "$env:windir\System32\inetsrv\config\applicationHost.config",
+    'C:\inetpub\wwwroot\web.config'
+)
+$paths | ForEach-Object {
+    if (Test-Path -LiteralPath $_) {
+        Get-Item -LiteralPath $_ |
+            Select-Object FullName, Length, LastWriteTime
+        Get-Acl -LiteralPath $_ |
+            Select-Object Owner, AccessToString
+    }
+}
+```
+
+<b>Process:</b> The loop tests each candidate path. If present, <code>Get-Item</code> returns metadata and <code>Get-Acl</code> reads owner/access rules. It intentionally does not print file contents, which may contain secrets.
+
+<b>Expected output:</b> Full path, size, last-write time, owner and access rules for each existing file.
+
+<b>Next:</b> Review configuration through an approved secure process for authentication, authorization, app-pool identity, handlers, request filtering, debug settings and secret references. Protect any copied configuration.
+
+<b>If no output:</b> Confirm the actual IIS config/site path and access permissions. A custom deployment may not use the sample paths.
+
+<b>Review the configuration for</b>
+
+- Authentication mode: Anonymous, Windows Authentication or other configured providers.
+- Authorization rules: which identities and roles can access each path or function.
+- Application-pool identity and any impersonation setting.
+- Handler mappings and which file extensions IIS is configured to execute.
+- Request filtering, allowed HTTP methods, upload limits and directory browsing.
+- Debug/error settings and whether detailed errors expose stack traces or paths.
+- Connection strings, API keys or credentials stored in configuration; report exposure without copying secrets into notes.
+
+<b>Authentication is not authorization:</b> A successful Windows-integrated logon does not prove that the user is allowed to access every application function or record.
+
+## 4. Windows authentication and access control
+
+When IIS uses Windows Authentication, the deployment may negotiate Kerberos or NTLM depending on configuration and environment. Verify the actual provider and identity rather than assuming which protocol was used.
+
+Check:
+
+- Whether Anonymous Authentication is enabled where it is not required.
+- Whether Windows Authentication is enabled only for the intended applications.
+- Whether application authorization rules enforce role and resource-level access.
+- Whether impersonation is enabled and what identity the application uses for file/database access.
+- Whether authentication is protected by HTTPS and whether cookies/session controls are appropriate.
+
+## 5. Windows path traversal and file access
+
+Windows path handling differs from Linux. Relevant path forms include drive-letter paths, backslash separators, UNC paths and device-namespace paths. OWASP WSTG v4.2 discusses Windows path variants, including UNC and device-namespace examples.
+
+<b>Review path-handling logic for</b>
+
+- Dot-dot traversal with backslash separators and mixed slash/backslash input.
+- URL-encoded and double-encoded input where decoding occurs more than once.
+- Drive-letter paths such as <code>C:\...</code>.
+- UNC paths such as <code>\\server\share\...</code>, which may cause access to a remote share if the application identity can reach it.
+- Device namespace forms such as <code>\\?\</code> or <code>\\.\</code>; behaviour is context-dependent and these are not universal bypasses.
+- Canonicalisation, symbolic links/reparse points and checks that the final resolved path remains inside the approved storage directory.
+
+<b>Defensive rule:</b> Resolve and canonicalise the path, enforce an allow-listed base directory, reject unexpected path forms and verify the final path after normalisation. Do not rely only on removing the string <code>..</code>.
+
+## 6. Windows command injection
+
+A web application may become vulnerable when user-controlled input is concatenated into a command executed by <code>cmd.exe</code>, PowerShell or another process-launching component.
+
+<b>Windows command-interpreter characters to recognise</b>
+
+| Character / operator | Relevance |
+| --- | --- |
+| <code>&</code> | Separates commands in CMD |
+| <code>&&</code> | Runs the next command when the previous command succeeds |
+| OR chaining | Runs the next command when the previous command fails |
+| Pipeline | Sends one command's output to another command |
+| <code>></code> / <code><</code> | Output/input redirection |
+| <code>^</code> | CMD escape character in relevant contexts |
+| <code>%VAR%</code> | CMD environment-variable expansion |
+| <code>!VAR!</code> | Delayed expansion when enabled |
+| <code>()</code> | CMD command grouping; interpretation depends on context |
+
+PowerShell has its own parsing and quoting rules. Do not reuse CMD escaping assumptions for PowerShell.
+
+<b>Safe assessment sequence</b>
+
+```txt
+Identify a user-controlled parameter
+→ establish a normal baseline request
+→ review server-side code or process telemetry where available
+→ use a harmless, approved lab-only proof
+→ identify the process and execution identity
+→ confirm impact and prerequisites
+→ document and stop
+```
+
+<b>How to follow the flow:</b> Identify one input that reaches server-side processing; establish a normal response baseline; review source/telemetry to understand how the value is handled; then use only a harmless proof permitted by the test scope. Identify the server process and service identity before assessing impact.
+
+<b>Expected result:</b> Evidence that the input is safely handled or that it reaches a command-execution sink. A changed response alone is not proof of OS command execution.
+
+<b>Next:</b> Document the exact parameter, request, server-side path, identity and safe proof. Recommend parameterised APIs and avoiding shell concatenation.
+
+<b>Code-review red flags:</b> Shell invocation with concatenated input, such as <code>cmd.exe /c</code>, <code>powershell.exe -Command</code>, or application APIs that start a process using untrusted strings.
+
+<b>Remediation:</b> Prefer APIs that pass executable arguments separately without invoking a shell. Use strict allow-lists, fixed executable paths, least-privileged service identities and server-side validation. Character blocklists alone are not reliable.
+
+## 7. Microsoft SQL Server — application-to-OS boundary
+
+OWASP WSTG v4.2 has a SQL Server-specific injection section. SQL injection runs with the permissions of the database connection; it does not automatically mean operating-system access.
+
+<b>Review these conditions</b>
+
+- Is user input concatenated into dynamic SQL?
+- Which database principal does the application use?
+- Does that principal have excessive database roles or server-level privileges?
+- Is <code>xp_cmdshell</code> enabled?
+- If enabled, which SQL Server service account or configured proxy context would execute the command?
+- Are database and web-server roles separated, or do both services run on the same host?
+
+<b>Important:</b> <code>xp_cmdshell</code> is a high-risk SQL Server feature that can invoke an operating-system command shell when enabled and properly authorised. Its execution context depends on the caller and configured proxy/service-account context. Do not assume it runs as SYSTEM. Older WSTG examples also discuss legacy procedures; do not treat deprecated procedures as current techniques.
+
+## 8. File-upload security on IIS
+
+OWASP WSTG separates unexpected file types from malicious-file testing. For Windows/IIS, verify:
+
+- The application allow-lists business-required extensions and validates file content, not just the browser-supplied MIME type.
+- Uploaded files receive server-generated names and are stored outside the executable web root where possible.
+- Upload directories do not have script execution handlers enabled.
+- The application-pool identity cannot modify application code or configuration.
+- File size, archive extraction and image/document processing are constrained.
+- Files are not served with unsafe content types or inline execution behaviour.
+
+<b>Safe test path</b>
+
+```txt
+Confirm allowed file types
+→ submit a harmless test file
+→ inspect the stored name and physical location
+→ verify access and download behaviour
+→ confirm the upload directory cannot execute scripts
+→ verify rejection of an unapproved type
+→ record evidence and remove the test file
+```
+
+<b>How to follow the flow:</b> Use a harmless file explicitly allowed by the test scope; observe the stored name/path and retrieval behaviour; verify the upload directory's ACL and execution settings; then confirm a disallowed type is rejected. Remove the test file after evidence is captured.
+
+<b>Expected result:</b> A record of accepted/rejected types, storage location, access behaviour and whether the upload path can execute server-side code.
+
+<b>Next:</b> Check extension/content validation, generated filenames, size limits, malware scanning, storage outside the web root and execution restrictions.
+
+## 9. IIS logs and investigation
+
+```powershell
+$logRoot = "$env:SystemDrive\inetpub\logs\LogFiles"
+Get-ChildItem -LiteralPath $logRoot -Directory -ErrorAction SilentlyContinue
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    StartTime = (Get-Date).AddHours(-24)
+} -MaxEvents 100 -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated, Id, ProviderName
+```
+
+<b>Process:</b> Builds the default IIS log path and lists its log subdirectories. The second command retrieves up to 100 recent Security events from the last 24 hours; it does not read IIS request-log files.
+
+<b>Expected output:</b> IIS site log folders and Security event timestamps/IDs/providers. The request logs normally contain fields such as client IP, method, URI, status/substatus and user-agent according to the site's W3C logging configuration.
+
+<b>Next:</b> Identify the correct site ID/folder, parse IIS request logs, and correlate request time/client IP/URI with application, process and Security events.
+
+<b>If no output:</b> Check the actual configured IIS log path, site logging state, log retention, Security log permissions and time zone. Do not treat absence in one source as absence of activity.
+
+Correlate, when available:
+
+- IIS request time, client IP, method, URI, status/substatus and user-agent.
+- Application-pool identity and relevant application events.
+- Windows process-creation telemetry (Security 4688 or Sysmon Event 1, if configured).
+- PowerShell logging, service events and network connections.
+- The exact site, application and host involved.
+
+Logging is configuration-dependent. Absence of an event does not prove that an action did not occur.
+
+## 10. Windows web assessment workflow
+
+```txt
+Identify IIS/site and application
+→ fingerprint server and framework
+→ map endpoints and authentication
+→ inspect IIS/app-pool configuration
+→ review NTFS permissions and backup files
+→ test authorisation and Windows path handling
+→ assess uploads and command-execution boundaries
+→ review SQL Server integration
+→ correlate IIS and Windows telemetry
+→ validate impact and report
+```
+
+<b>How to follow the flow:</b> Identify the specific IIS site and application first; fingerprint the server/framework; map endpoints and authentication; inspect app-pool identity/configuration and file ACLs; then test authorisation, path handling, uploads and database/OS boundaries within scope. Correlate web requests with host telemetry before reporting.
+
+<b>Expected result:</b> A site-specific assessment record linking each tested surface to evidence, impact, prerequisites and remediation. A server banner or isolated error is not a vulnerability by itself.
+
+## OWASP WSTG v4.2 source map
+
+| WSTG topic | Windows relevance |
+| --- | --- |
+| 4.1.2 — Fingerprint Web Server | Identify IIS and exposed server/framework details |
+| 4.2.2 — Application Platform Configuration | Review IIS, application handlers and deployment settings |
+| 4.2.4 — Backup and Unreferenced Files | Check exposed backups and configuration copies |
+| 4.2.5 — Admin Interfaces | Identify exposed IIS/application administration surfaces |
+| 4.2.6 — HTTP Methods | Verify enabled methods and whether they are required |
+| 4.2.9 — File Permission | Assess web-root, upload and configuration ACLs |
+| 4.5.1 — Directory Traversal / File Include | Test Windows path normalisation and access boundaries |
+| 4.7.5.3 — SQL Server | Review SQL injection and SQL Server-specific impact |
+| 4.7.12 — Command Injection | Assess OS command invocation and Windows shell parsing |
+| 4.10.8–4.10.9 — File Upload | Validate accepted file types and safe handling |
+
+<b>Source and attribution:</b> Adapted from OWASP <i>Web Security Testing Guide v4.2</i>, OWASP Foundation (CC BY-SA 4.0). Relevant material includes server fingerprinting (printed p. 55), Windows path variants in directory traversal (printed pp. 172–173), SQL Server-specific injection (printed pp. 259–263), Windows command-injection character handling (printed pp. 310–311), and the file-upload test cases (WSTG 4.10.8–4.10.9). This is a Windows/IIS-focused study adaptation, not official OWASP guidance. If you republish this adapted section on GitHub, retain OWASP attribution, identify your changes and apply the required share-alike terms to the adapted material.
+
+## 11. Additional IIS and web-application controls
+
+### TLS certificates and HTTPS bindings
+
+```powershell
+Import-Module WebAdministration -ErrorAction SilentlyContinue
+Get-WebBinding -Protocol https -ErrorAction SilentlyContinue
+Get-ChildItem Cert:\LocalMachine\My |
+    Select-Object Subject, Thumbprint, NotAfter, HasPrivateKey
+```
+
+<b>Process:</b> Imports the IIS WebAdministration module, reads HTTPS site bindings and lists certificates in the LocalMachine personal store. <code>HasPrivateKey</code> indicates whether the certificate object has an associated private key; it does not prove the key is accessible to the IIS identity.
+
+<b>Expected output:</b> HTTPS binding information and certificate subject, thumbprint, expiry and private-key presence.
+
+<b>Next:</b> Map the binding's certificate hash to the certificate store entry; validate hostname/SAN, chain, expiry, key permissions and approved TLS protocol/cipher baseline.
+
+<b>If no bindings/certificates:</b> Check IIS module availability, actual site binding configuration, certificate store location and permissions. Some sites terminate TLS at a reverse proxy/load balancer.
+
+### Host header and virtual-host handling
+
+- Confirm each site has the intended host name, port and IP binding.
+- Test whether an unexpected Host header reaches a default or sensitive site.
+- Ensure absolute URLs, password-reset links and redirects use a trusted canonical host.
+- Do not trust the client-supplied Host header when generating security-sensitive links.
+
+### Session and cookie security
+
+Review session cookies for Secure, HttpOnly and an appropriate SameSite setting. Regenerate session identifiers after authentication and privilege changes. Enforce server-side expiration and logout invalidation. Do not store secrets or authorization decisions only in client-side cookies.
+
+### CSRF and CORS
+
+- <b>CSRF:</b> verify state-changing requests require an unpredictable anti-CSRF token or an equivalent robust control; SameSite is defence-in-depth, not a universal replacement.
+- <b>CORS:</b> allow only required origins, methods and headers. Do not reflect arbitrary Origin values or combine credentialed requests with a wildcard origin.
+- Confirm that CORS is not being mistaken for authentication or authorization.
+
+### SSRF and outbound access
+
+Review server-side URL fetchers, image importers, webhooks and document converters. Validate scheme/host/port, resolve and re-check destination addresses, block loopback/link-local/private ranges unless explicitly required, prevent redirects to prohibited destinations, and apply outbound network restrictions. DNS resolution and redirect behaviour must be considered.
+
+### HTTP request smuggling
+
+Request smuggling can occur when a proxy, load balancer and backend disagree about HTTP message boundaries (for example, conflicting length/transfer-encoding handling). Inventory every intermediary, keep components patched, normalise/reject ambiguous requests and test only in an authorised environment. Do not run disruptive smuggling tests against production.
+
+### [ASP.NET](http://ASP.NET) deserialization
+
+Identify whether the application deserializes untrusted data. Review serializer choice, type handling, trust boundaries and framework version. Avoid unsafe polymorphic/type-name deserialization of attacker-controlled data. Prefer constrained formats and explicit type allow-lists.
+
+<b>Module 25 addition summary:</b> IIS testing must include transport security, host routing, session controls, cross-origin policy, server-side request behaviour and deserialization—not only file permissions and command execution.
+
 </details>
 
 <details>
 <summary>REFERENCE — COURSE OVERVIEW & MODULE INDEX</summary>
 
-
 <blockquote>
 <b>Mission:</b> Build practical Windows knowledge for authorised penetration testing, host investigation and defensive monitoring.
 
-<b>Study order:</b> Complete Modules 01–19 in sequence, then review Modules 20–22 as supplementary deep dives and finish with Module 23.
+<b>Study order:</b> Start with the Operator Playbook for decision flows. Complete Modules 01–19 in sequence, review Modules 20–22 as supplementary deep dives, finish Module 23 capstone, then study Modules 24–29 as targeted AD, IIS, privilege-escalation, credential, forensic and defensive appendices. Return to the playbook during practical labs to choose the next step.
 
 <b>Lab rule:</b> Use isolated virtual machines that you own or are authorised to test. Snapshot before state-changing exercises and verify cleanup afterward.
 </blockquote>
@@ -6348,12 +8433,18 @@ LESSONS LEARNED
 18. Module 18 — Tools & Practical Lab Setup
 19. Module 19 — AI-Era Threats & Modern Defenses
 
-### Supplementary deep dives and capstone — Modules 20–23
+### Supplementary deep dives and capstone — Modules 20–29
 
 20. Supplementary Module 20 — Persistence Techniques: Complete Deep Guide
 21. Supplementary Module 21 — Windows Internals for Security
 22. Supplementary Module 22 — Windows Registry: Deep Security Guide
 23. Module 23 — Final SOC Lab Capstone & Attack-Simulation Project
+24. Supplementary Module 24 — Windows Active Directory Enumeration & Kerberos
+25. Supplementary Module 25 — Windows Web Server & IIS Security
+26. Supplementary Module 26 — Advanced Windows Privilege Escalation
+27. Supplementary Module 27 — Advanced Active Directory Attack Paths
+28. Supplementary Module 28 — Windows Credential Architecture & Lateral Movement
+29. Supplementary Module 29 — Windows Forensic Artefacts & Defensive Hardening
 
 ## Skills covered
 
@@ -6385,4 +8476,607 @@ The imported source describes Windows 11 24H2, AI-assisted threat scenarios, Sli
 
 <b>Attribution:</b> This reference preserves the useful course scope and source context while removing the old roadmap graphic and duplicate overview wording.
 </blockquote>
+
+## Remaining depth gaps — advanced follow-up
+
+These topics are introduced in the appendices, but still need dedicated practical workflows/labs before treating them as fully mastered:
+
+1. <b>Windows privilege escalation:</b> Named-pipe impersonation, primary vs impersonation tokens, token duplication and the exact prerequisites/mitigations for high-impact privileges.
+2. <b>Active Directory:</b> Read-only ACL enumeration and effective-right validation; DCSync/replication-right review; trust-direction/cross-domain paths; practical SMB signing, LDAP signing/channel-binding and NTLM-relay prerequisite checks.
+3. <b>Credential architecture:</b> DPAPI master-key lifecycle, cached domain logons, LSA Secrets, Protected Users, Credential Manager and Windows LAPS password-read auditing.
+4. <b>Lateral movement:</b> Evidence-led detection workflows for service/PsExec execution, remote scheduled tasks, WMI/DCOM, WinRM, RDP and OpenSSH, including source/destination correlation.
+5. <b>Forensic analysis:</b> Parsing and correlating MFT/USN, Prefetch, Amcache, Shimcache, SRUM, Registry and EVTX artefacts with a defensible timeline and collection/chain-of-custody procedure.
+6. <b>IIS/web testing:</b> Safe, request-by-request labs for CSRF, CORS, SSRF, HTTP request smuggling and [ASP.NET](http://ASP.NET) deserialization; the current appendix gives the assessment concepts and controls, not a complete test playbook.
+
+<b>Study rule:</b> Treat these as depth gaps, not proof that the topics are absent. Build each lab in an isolated environment, document expected telemetry and cleanup, and only then promote the workflow into the main Operator Playbook.
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 26 — ADVANCED WINDOWS PRIVILEGE ESCALATION</summary>
+
+<b>Purpose:</b> Extend Module 13 with service permissions, token security, named pipes, UAC, DLL loading and kernel/driver assessment.
+
+> <b>Lab scope:</b> Read-only checks first. Use a disposable VM for configuration changes. Never load an untrusted driver or alter production service permissions.
+
+## 1. Prove the escalation chain
+
+A finding needs: current identity and token → weak permission/configuration → privileged process that consumes it → reachable trigger/prerequisites → demonstrated impact. A suspicious setting alone is not proof.
+
+## 2. Service DACLs versus file ACLs
+
+Service DACLs control service actions (query, start, stop, change configuration, delete and change security). Binary/parent-directory ACLs control file replacement. The service account determines execution identity. These are separate controls.
+
+```powershell
+sc.exe query state= all
+sc.exe qc Spooler
+sc.exe sdshow Spooler
+Get-CimInstance Win32_Service |
+    Select-Object Name, State, StartMode, StartName, PathName
+```
+
+<b>Process:</b> <code>sc.exe query</code> enumerates service states; <code>sc.exe qc</code> reads the selected service's configuration; <code>sc.exe sdshow</code> returns its service security descriptor (SDDL); CIM provides a structured inventory of service name, state, start mode, account and binary path.
+
+<b>Expected output:</b> Service records plus an SDDL string. The SDDL must be decoded to identify the trustee and granted service-specific rights.
+
+<b>Next:</b> Check <code>SERVICE_CHANGE_CONFIG</code>, write-DACL/owner rights, executable and parent-folder ACLs, dependencies and service account. A start/stop right alone is not equivalent to configuration control.
+
+<b>If no service/permission denied:</b> Confirm service name and local host, check read permissions and preserve the exact SDDL. Do not modify the service to test the finding.
+
+Check who can change service configuration, who can modify the binary or parent path, the service account, dependencies and DLL paths. SERVICE\_START or SERVICE\_STOP alone is not equivalent to SERVICE\_CHANGE\_CONFIG. Decode the access mask and ACE before concluding.
+
+## 3. Tokens, named pipes and impersonation
+
+| Token type | Meaning |
+| --- | --- |
+| Primary | Security context assigned to a process |
+| Impersonation | Security context a thread uses while acting for a client |
+| Identification | Identifies a client but does not permit full impersonation |
+| Restricted | Removes or restricts rights for a process or thread |
+
+Token duplication creates another token object. Its usefulness depends on token type, impersonation level, privileges, access checks and the API operation.
+
+Named pipes are IPC channels. A server may impersonate a client after connection/authentication. SeImpersonatePrivilege is relevant, but its presence alone does not prove escalation. Verify client identity, impersonation level, server context and protections.
+
+## 4. High-impact privileges
+
+| Privilege | Security significance |
+| --- | --- |
+| SeImpersonatePrivilege | May permit impersonation of an authenticated client |
+| SeAssignPrimaryTokenPrivilege | May permit assigning a primary token in supported operations |
+| SeBackupPrivilege | Supports backup-style access beyond ordinary file ACL checks |
+| SeRestorePrivilege | Supports restore operations and certain ownership/ACL changes |
+| SeTakeOwnershipPrivilege | Allows taking ownership of securable objects |
+| SeDebugPrivilege | Can allow debugging other processes, subject to protections |
+| SeLoadDriverPrivilege | Allows loading drivers under defined conditions |
+
+```shell
+whoami /all
+whoami /priv
+```
+
+<b>Process:</b> <code>whoami /all</code> displays the current security principal, SID, group SIDs, privilege list and integrity label. <code>whoami /priv</code> focuses on privileges and their current enabled/disabled state.
+
+<b>Expected output:</b> User/group SIDs, integrity level (for example Medium or High) and privilege states.
+
+<b>Next:</b> Compare a normal process with an explicitly elevated lab process. For a suspected escalation path, verify that the privilege is enabled and that all documented prerequisites and protected-process boundaries apply.
+
+<b>If output is unexpected:</b> Check which shell/process is being queried; a new elevated process has a different token from an already-open non-elevated shell.
+
+## 5. UAC and integrity levels
+
+UAC commonly gives administrators a filtered token for ordinary activity. Elevation creates a higher-integrity process with an administrative token. Membership in Administrators does not mean the current process is elevated. Medium-integrity processes cannot normally write to high-integrity objects.
+
+```shell
+whoami /groups
+whoami /priv
+```
+
+<b>Process:</b> <code>whoami /groups</code> lists group SIDs and attributes, including the mandatory integrity label. <code>whoami /priv</code> lists privileges and whether each is enabled.
+
+<b>Expected output:</b> Group membership/attributes, integrity label and privilege states for the current process token.
+
+<b>Next:</b> Compare a standard session with a deliberately elevated lab session and note which groups/privileges change. Do not infer elevation from account name alone.
+
+<b>If the token looks unchanged:</b> Open a new shell using the intended logon/elevation context and rerun; existing processes keep their existing tokens.
+
+## 6. DLL search order
+
+A DLL search-order issue exists when a privileged application may load a library from a location an untrusted user can modify. Identify the process/account, library name, search order, writable searched directories and whether fully qualified paths/safe search settings are used. A writable directory alone is not proof.
+
+## 7. Kernel and driver triage
+
+```powershell
+Get-CimInstance Win32_OperatingSystem |
+    Select-Object Caption, Version, BuildNumber, OSArchitecture
+Get-CimInstance Win32_SystemDriver |
+    Select-Object Name, State, StartMode, PathName
+Get-HotFix | Sort-Object InstalledOn -Descending |
+    Select-Object -First 20 HotFixID, InstalledOn
+```
+
+<b>Process:</b> The first CIM query reads OS caption/version/build/architecture; the second inventories installed driver services and their state/start mode/path; <code>Get-HotFix</code> lists hotfix records exposed by Windows.
+
+<b>Expected output:</b> OS build context, driver names/paths/states and a list of recent hotfix identifiers/dates.
+
+<b>Next:</b> Match the exact build, architecture, component and driver version to a vendor security advisory. Verify signature/publisher and applicable driver blocklist/application-control policy.
+
+<b>If incomplete:</b> Check permissions, CIM availability and whether the driver is represented as a system-driver service. Hotfix listings alone do not prove every component is patched.
+
+Match the exact build, architecture and component to a vendor advisory. Verify driver version, publisher, signature and load configuration. Check applicable vulnerable-driver blocklists and application-control policy. Hotfix listings alone may not prove every component's patch state.
+
+## 8. Evidence and remediation
+
+Record hostname/build, identity, token state, object path, exact ACL/SDDL, privileged consumer, inheritance, prerequisites, impact and confidence. Recommend least privilege, protected executable directories, corrected service/task ACLs, signed/patched drivers and removal of unnecessary privileges.
+
+<b>Module summary:</b> Service DACLs differ from file ACLs; token type and impersonation level matter; UAC and protected processes affect access; DLL/kernel findings require a demonstrated path and exact version match.
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 27 — ADVANCED ACTIVE DIRECTORY ATTACK PATHS</summary>
+
+<b>Purpose:</b> Extend Module 24 with AD permissions, delegation, AD CS, GPOs, gMSA, LAPS, replication rights, trusts and relay prerequisites.
+
+> <b>Scope:</b> Read-only review in an authorised AD lab or assessment. Do not modify production ACLs, templates or trust settings during enumeration.
+
+## 1. AD object permissions
+
+An AD object security descriptor contains a DACL. Important rights include:
+
+| Right | Meaning / risk |
+| --- | --- |
+| GenericAll | Broad control over an object |
+| GenericWrite | Write access to permitted attributes |
+| WriteDACL | Can modify the object's DACL |
+| WriteOwner | Can change owner under applicable rules |
+| ForceChangePassword / Reset Password | Can reset a target password if the extended right is effective |
+| Replication rights | May permit directory replication and exposure of credential material |
+
+Validate principal, target, inheritance, attribute scope, nested group membership and target sensitivity. BloodHound paths are leads; validate important edges against the actual AD security descriptor.
+
+## 2. Kerberos delegation
+
+| Type | Meaning | Review |
+| --- | --- | --- |
+| Unconstrained | Service may receive forwardable user credentials for delegation | Broad exposure if the service host is compromised |
+| Constrained | Delegation limited to configured services | Allowed SPNs, protocol transition and account control |
+| Resource-based constrained delegation (RBCD) | Resource controls which principals may delegate to it | Who can modify the resource object's delegation attribute |
+
+```powershell
+Get-ADComputer -Filter * -Properties TrustedForDelegation, TrustedToAuthForDelegation, msDS-AllowedToDelegateTo |
+    Select-Object Name, TrustedForDelegation, TrustedToAuthForDelegation, msDS-AllowedToDelegateTo
+Get-ADUser -Filter * -Properties TrustedForDelegation, TrustedToAuthForDelegation, msDS-AllowedToDelegateTo |
+    Select-Object SamAccountName, TrustedForDelegation, TrustedToAuthForDelegation, msDS-AllowedToDelegateTo
+```
+
+<b>Process:</b> The two AD cmdlets query computer and user objects separately, request the delegation-related attributes and select only those fields for display. The ActiveDirectory module and domain read access are required.
+
+<b>Expected output:</b> Accounts/computers with their unconstrained/constrained delegation flags and allowed-to-delegate SPNs. Empty values are common and not necessarily errors.
+
+<b>Next:</b> Determine delegation type, target SPNs, account sensitivity, who can modify the attributes and whether the configuration is required. Assess resource-based constrained delegation separately; this query does not enumerate every RBCD edge.
+
+<b>If no output/error:</b> Check domain connectivity, module import, permissions and whether the domain contains matching objects. Use a scoped filter on a large domain.
+
+## 3. AD Certificate Services (AD CS)
+
+AD CS issues certificates that can authenticate users, computers and services. Templates define enrollment rights, subject information, key usage and application policies.
+
+Review who can enroll/modify templates; requester-controlled subject or alternative-name fields; client-authentication purpose; approval/signature requirements; CA ownership/private-key protection; enrollment-agent permissions; and auditing.
+
+```shell
+certutil -config - -ping
+certutil -template
+```
+
+<b>Process:</b> <code>certutil -config - -ping</code> discovers/pings enterprise certification authorities available to the host. <code>certutil -template</code> queries certificate-template information.
+
+<b>Expected output:</b> CA configuration/availability and template names/details that the current host can enumerate.
+
+<b>Next:</b> Review template enrollment/modify rights, subject/SAN control, EKUs (especially client authentication), approval/signature requirements, CA permissions and private-key protection. Validate a complete abuse path before reporting.
+
+<b>If no CA/templates appear:</b> Check domain membership, DNS, RPC/AD connectivity, permissions and whether AD CS is deployed. No output may simply mean no enterprise CA is available to that host.
+
+## 4. Group Policy Objects (GPOs)
+
+A GPO has a Group Policy Container (GPC) in AD and a Group Policy Template (GPT) in SYSVOL. Review who can edit the GPO, change its DACL or link it; which systems receive it; scripts/tasks it configures; and SYSVOL file permissions.
+
+```powershell
+Get-GPO -All | Select-Object DisplayName, Id, GpoStatus
+Get-GPPermission -All -Guid '<GPO-GUID>' -DomainName '<domain.example>'
+```
+
+<b>Process:</b> <code>Get-GPO -All</code> lists GPO display names, GUIDs and status. <code>Get-GPPermission</code> queries the principals and permission levels on the specified GUID; it requires the GroupPolicy module (normally installed through RSAT/GPMC).
+
+<b>Expected output:</b> GPO inventory and trustees/permission levels for the selected GPO.
+
+<b>Next:</b> Review who can edit the GPO, change its DACL or link it to an OU/domain; separately inspect the corresponding SYSVOL files and which computers/users receive the policy.
+
+<b>If command/module fails:</b> Import/check GroupPolicy, use a valid GPO GUID and domain FQDN, confirm DC connectivity and read rights. This command does not show every GPO link or SYSVOL ACL.
+
+## 5. gMSA and Windows LAPS
+
+```powershell
+Get-ADServiceAccount -Filter * -Properties Enabled, PrincipalsAllowedToRetrieveManagedPassword, ServicePrincipalNames |
+    Select-Object Name, Enabled, PrincipalsAllowedToRetrieveManagedPassword, ServicePrincipalNames
+```
+
+<b>Process:</b> <code>Get-ADServiceAccount</code> queries group Managed Service Account objects and requests enabled state, allowed password-retrieval principals and SPNs. It does not retrieve the managed password.
+
+<b>Expected output:</b> gMSA names, enabled state, allowed retrieval principals and associated SPNs.
+
+<b>Next:</b> Confirm each retrieval principal is an authorised service host, remove stale/broad access through change control, and review service ownership and SPN necessity. Review Windows LAPS policy and password-read permissions separately; LAPS is not a gMSA.
+
+<b>If no results:</b> Check AD module/domain connectivity, object existence and read permissions. A domain may not use gMSAs.
+
+Windows LAPS manages and backs up local administrator passwords to supported directory services. Review deployment health, password-access groups, retrieval/expiration auditing, and whether legacy Microsoft LAPS and Windows LAPS are distinguished. LAPS reduces shared local-password reuse; it does not replace least privilege.
+
+## 6. DCSync and replication rights
+
+DCSync abuses directory replication permissions to request directory data as though the requester were a domain controller. Review principals with Replicating Directory Changes, Replicating Directory Changes All and (where relevant) Replicating Directory Changes In Filtered Set. Check direct/nested group assignments, inheritance and domain scope. Restrict these rights to authorised replication identities.
+
+## 7. Domain trusts
+
+A trust establishes an authentication relationship; it does not grant every user access to every resource. Review trust direction/type, transitivity, selective authentication, SID filtering, cross-domain group membership, delegation paths and monitoring of trust changes. Validate with Active Directory Domains and Trusts or approved inventory tooling.
+
+## 8. SMB signing, LDAP signing/channel binding and NTLM
+
+| Control | Assessment question |
+| --- | --- |
+| SMB signing | Is signing required on relevant clients and servers? |
+| LDAP signing | Are unsigned/simple binds blocked where required? |
+| LDAP channel binding | Is channel binding enforced compatibly? |
+| NTLM restrictions | Where is NTLM still required, and is usage audited? |
+
+Relay feasibility depends on authentication protocol, signing/channel-binding requirements, target configuration, name-resolution paths and credential exposure. NTLM being enabled alone does not prove relayability.
+
+## 9. AD evidence checklist
+
+Record domain/forest scope, high-value identities, ACL findings (principal/target/right/inheritance), delegation type and SPNs, AD CS template/CA permissions, GPO edit/link/SYSVOL permissions, gMSA retrieval principals, LAPS permissions, replication rights, trust configuration, SMB/LDAP signing, NTLM policy, impact and remediation.
+
+<b>Module summary:</b> AD attack paths often involve object permissions and control-plane settings, not just passwords. Assess delegation, AD CS, GPOs, gMSA, LAPS, replication rights and trust boundaries together.
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 28 — WINDOWS CREDENTIAL ARCHITECTURE & LATERAL MOVEMENT</summary>
+
+<b>Purpose:</b> Explain where Windows authentication material is handled, which protections apply, and how to assess remote-administration paths.
+
+> <b>Scope:</b> Use read-only checks and approved accounts. Do not dump LSASS, export credential stores, extract hashes or reuse credentials outside the authorised lab.
+
+## 1. Credential stores and components
+
+| Component | Role | Assessment focus |
+| --- | --- | --- |
+| SAM hive | Local account database information | Protect hive files and backups |
+| SYSTEM hive | System configuration and boot-key-related material | Restrict offline access |
+| SECURITY hive | Local security policy and LSA-related secret material | Protect hive files and backups |
+| LSASS | Local Security Authority and authentication functions | Enable supported process/credential protections |
+| LSA Secrets | Certain service/system secrets | Limit privileged access |
+| Credential Manager / Windows Vault | Saved credentials | Review saved targets and profile access |
+| DPAPI | Protects application/user secrets using user or machine context | Protect profiles, master keys and backups |
+| Cached domain logons | Supports sign-in when a DC is unavailable | Apply policy for endpoint risk |
+| Kerberos tickets | Support Kerberos authentication | Review lifetime, delegation and privileged logons |
+
+Treat SAM, SYSTEM and SECURITY copies/backups as credential-bearing material. Routine assessment verifies protection and ACLs; it does not extract contents.
+
+## 2. LSA protection and Credential Guard
+
+LSA protection helps prevent unprotected processes from reading/injecting into LSASS. Credential Guard uses virtualization-based security to isolate selected secrets. Hardware, Secure Boot and OS support affect availability. Credential Guard does not protect every credential type, protocol or application, and does not neutralise a compromised logged-on session.
+
+```powershell
+Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue |
+    Select-Object VirtualizationBasedSecurityStatus, SecurityServicesConfigured, SecurityServicesRunning
+Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name RunAsPPL -ErrorAction SilentlyContinue
+```
+
+<b>Process:</b> Queries the Device Guard WMI/CIM class for virtualization-based security state and configured/running security services, then reads the <code>RunAsPPL</code> registry value if present.
+
+<b>Expected output:</b> VBS status, configured/running security-service indicators and the LSA protection configuration value where exposed.
+
+<b>Next:</b> Compare configured and running state, OS/hardware support, Secure Boot and the organisation's baseline. Validate with the supported Windows Security/Device Guard status and relevant event records.
+
+<b>If no output:</b> Check whether the Device Guard namespace/class exists on this OS, privileges and whether the feature is supported. A missing registry value or configured value alone does not prove effective protection.
+
+## 3. Credential Manager and Kerberos review
+
+```shell
+cmdkey /list
+klist
+klist sessions
+```
+
+<b>Process:</b> <code>cmdkey /list</code> lists saved credential target entries; <code>klist</code> displays Kerberos tickets in the current logon session; <code>klist sessions</code> lists logon sessions.
+
+<b>Expected output:</b> Credential target names/metadata, ticket principals/SPNs, validity times and session identifiers. Output depends on the current user/session.
+
+<b>Next:</b> Confirm whether saved targets and tickets are expected for the account and host. Correlate privileged logons with endpoint trust and delegation policy.
+
+<b>If empty:</b> The current session may have no saved targets/tickets. Check the correct logon session and permissions; do not infer that the machine has no credentials.
+
+Review whether saved targets are required, whether credentials are privileged, whether tickets are expected, and whether privileged users sign in to lower-trust endpoints.
+
+## 4. DPAPI and authentication protocols
+
+DPAPI protects application secrets using Windows-managed cryptography tied to a user or machine context. An encrypted blob is not itself a vulnerability. Review plaintext copies in logs/config/temp files, profile-backup ACLs and service identity use. Do not copy master keys or decrypted secrets into notes.
+
+| Protocol | Purpose | Security note |
+| --- | --- | --- |
+| Kerberos | Ticket-based domain authentication | Review delegation, SPNs and ticket exposure |
+| NTLM | Challenge-response authentication | Legacy use can create relay/credential-exposure risks |
+| Negotiate | Selects an available package, commonly Kerberos or NTLM | Verify which protocol was actually negotiated |
+| CredSSP | Delegates credentials to a remote host | Treat delegation and host trust as sensitive |
+| Local account | Authenticates against local account database | Avoid shared passwords; use Windows LAPS |
+
+NTLM is not automatically relayable. Evaluate SMB signing, LDAP signing/channel binding, Extended Protection, target configuration and the actual authentication flow.
+
+## 5. Lateral movement — remote execution surface
+
+| Method | Component | What to review |
+| --- | --- | --- |
+| SMB administration | SMB shares/admin shares | Share and NTFS ACLs, firewall scope |
+| Service-based execution | Service Control Manager | Who can create/change services and run-as account |
+| WMI/DCOM | WMI and RPC/DCOM | Namespace permissions, firewall and account rights |
+| Scheduled tasks | Task Scheduler | Remote task ACL, principal, action and audit events |
+| WinRM / PowerShell remoting | WS-Management | Listener scope, auth, endpoint ACL and JEA |
+| RDP | Remote Desktop Services | Allowed groups, NLA, MFA and logon events |
+| OpenSSH | SSH Server | Keys, allowed users/groups, host keys and logs |
+
+```powershell
+Test-WSMan -ComputerName '<lab-host>'
+Get-SmbConnection
+Get-SmbShare -ErrorAction SilentlyContinue
+```
+
+<b>Process:</b> <code>Test-WSMan</code> sends a WS-Management identification request to the named remote host. <code>Get-SmbConnection</code> lists SMB client sessions from the current computer; <code>Get-SmbShare</code> lists shares hosted locally.
+
+<b>Expected output:</b> WSMan protocol/identity information (if reachable), current SMB client sessions and local share definitions.
+
+<b>Next:</b> For WinRM, validate authentication and endpoint authorisation separately. For SMB, map remote connections to the target and review share plus NTFS permissions.
+
+<b>If empty/error:</b> Check DNS, route, firewall, listener/service, authentication and cmdlet availability. These SMB cmdlets show local client/server views, not a remote server's full share list.
+
+```shell
+qwinsta
+query user
+net use
+```
+
+<b>Process:</b> <code>qwinsta</code> and <code>query user</code> display Remote Desktop/terminal sessions on the local host; <code>net use</code> lists mapped or connected network resources.
+
+<b>Expected output:</b> Session names/IDs/users/states and network share mappings.
+
+<b>Next:</b> Correlate unexpected sessions with Security 4624 logon type/source and approved remote-administration activity. A session listing does not prove malicious access.
+
+<b>If no output/access denied:</b> Check whether the host supports the command, whether sessions exist and whether permissions permit querying remote sessions.
+
+## 6. Telemetry and hardening
+
+| Evidence | Indicator |
+| --- | --- |
+| Security 4624 / 4625 | Successful/failed logons; inspect logon type/source |
+| Security 4648 | Explicit-credential logon |
+| Security 4672 | Special privileges assigned to a logon |
+| Security 4697 / System 7045 | Service installation, if audited |
+| Security 4698 | Scheduled task created |
+| Security 4688 | Process creation, if enabled |
+| PowerShell 4103 / 4104 | Module/script-block logging, if configured |
+| WinRM / TerminalServices logs | Remote-management and RDP activity |
+| Sysmon 1 / 3 | Process creation/network connection, if configured |
+
+Correlate time, account, source/destination host, process and service/task. Event availability varies by version and audit configuration.
+
+Hardening: unique local admin passwords with LAPS; dedicated admin workstations; LSA protection/Credential Guard where compatible; staged NTLM reduction; SMB signing; LDAP signing/channel binding; management-network restrictions for WinRM/RDP/WMI/SMB; JEA; monitoring of service/task changes and remote logons.
+
+<b>Module summary:</b> Know where credentials are handled, understand protection limits, distinguish Kerberos/NTLM/Negotiate/CredSSP, and treat remote administration as a legitimate capability requiring strong access controls and telemetry.
+
+</details>
+
+<details>
+<summary>SUPPLEMENTARY MODULE 29 — WINDOWS FORENSIC ARTEFACTS & DEFENSIVE HARDENING</summary>
+
+<b>Purpose:</b> Practical reference for Windows endpoint artefacts, event evidence and defensive controls.
+
+> <b>Evidence rule:</b> Preserve original evidence. Record host, time zone, collection time, command, operator and hash where applicable. Do not clear logs or alter timestamps during investigation.
+
+## 1. Core forensic artefacts
+
+| Artefact | What it can help establish | Limitation |
+| --- | --- | --- |
+| \$MFT | NTFS file records, names, metadata and timestamps | Timestamps can be altered |
+| \$UsnJrnl | NTFS file create/delete/rename change records | Records roll over; not a full audit trail |
+| Prefetch | Evidence an application may have executed and loading details | May be disabled/absent |
+| Amcache | Application inventory and execution-related metadata | Not definitive proof of execution |
+| Shimcache | Compatibility-related application path metadata | Entry alone is not proof of execution |
+| SRUM | Resource-usage and application/network records | OS, retention and collection affect coverage |
+| EVTX | Authentication, process, service, task and system events | Only configured providers record activity |
+| PowerShell history | Interactive command history | Can be incomplete; separate from script-block logging |
+| Registry hives | User, system, service, startup and configuration state | Current state may differ from historical state |
+| Volume Shadow Copies | Previous versions of files and some historical state | May be absent or incomplete |
+| Recycle Bin | Deleted-file metadata/content | Not every deletion uses it |
+
+## 2. Common locations
+
+| Artefact | Common location |
+| --- | --- |
+| Prefetch | C:\\Windows\\Prefetch |
+| Amcache | C:\\Windows\\AppCompat\\Programs\\Amcache.hve |
+| SRUM | C:\\Windows\\System32\\sru\\SRUDB.dat |
+| PowerShell history | %APPDATA%\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost\_history.txt |
+| Event logs | C:\\Windows\\System32\\winevt\\Logs |
+| Recycle Bin | C:\$Recycle.Bin |
+| User NTUSER.DAT | User profile root |
+| SYSTEM/SOFTWARE/SAM/SECURITY | C:\\Windows\\System32\\config |
+| USN Journal | NTFS volume metadata |
+
+Paths vary by OS, profile and configuration. Confirm the actual location before collection.
+
+## 3. Safe artefact discovery
+
+```powershell
+$paths = @(
+    "$env:windir\Prefetch",
+    "$env:windir\AppCompat\Programs\Amcache.hve",
+    "$env:windir\System32\sru\SRUDB.dat",
+    "$env:windir\System32\winevt\Logs",
+    "$env:APPDATA\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt"
+)
+foreach ($path in $paths) {
+    Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue |
+        Select-Object FullName, Length, LastWriteTime
+}
+```
+
+<b>Process:</b> Builds a list of common Prefetch, Amcache, SRUM, EVTX and PSReadLine history paths. For each path, <code>Get-Item -Force</code> attempts to read metadata; <code>-ErrorAction SilentlyContinue</code> suppresses missing-path/access errors.
+
+<b>Expected output:</b> Existing path, size and last-write time. Missing paths are omitted and do not prove the artefact never existed.
+
+<b>Next:</b> Record the host, collection time/time zone and file metadata; use a forensically sound acquisition workflow before parsing or copying evidence.
+
+<b>If no output:</b> Check OS version, actual profile path, artefact availability, permissions and whether the source volume is NTFS. Remove error suppression during troubleshooting.
+
+```shell
+fsutil usn queryjournal C:
+vssadmin list shadows
+wevtutil el
+```
+
+<b>Process:</b> <code>fsutil usn queryjournal</code> reads USN Journal metadata for the volume; <code>vssadmin list shadows</code> lists available Volume Shadow Copies; <code>wevtutil el</code> lists registered event-log channels.
+
+<b>Expected output:</b> Journal ID/size/range information, shadow-copy entries and event-log names. These commands do not export the full journal, shadow contents or EVTX data.
+
+<b>Next:</b> Preserve relevant volumes/logs using approved forensic acquisition procedures, record retention/rollover limits and hash collected files.
+
+<b>If no results:</b> Check NTFS volume, journal availability, shadow-copy configuration, privileges and whether the system has retained the data.
+
+## 4. Event-log triage
+
+```powershell
+Get-WinEvent -FilterHashtable @{
+    LogName = 'Security'
+    Id = 4624, 4625, 4648, 4672, 4688, 4697, 4698
+    StartTime = (Get-Date).AddHours(-24)
+} -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated, Id, ProviderName, MachineName
+```
+
+<b>Process:</b> <code>Get-WinEvent -FilterHashtable</code> asks the Windows Event Log service for Security events with the selected IDs and a start time 24 hours before execution. <code>Select-Object</code> displays time, ID, provider and host; the full event message is not selected.
+
+<b>Expected output:</b> Matching event records from the current Security log. No record may mean no event, disabled auditing, rollover, access denial or a different time window.
+
+<b>Next:</b> Open the raw event/XML to inspect account, logon type, source address, process and target fields; correlate related events into a timeline.
+
+<b>If no output/error:</b> Check Security log access, audit policy, retention, system clock/time zone and the exact event IDs. Do not treat an empty result as proof of no activity.
+
+## 5. PowerShell and script telemetry
+
+| Control | Purpose |
+| --- | --- |
+| Module logging | Records configured module/pipeline activity |
+| Script-block logging | Records processed script-block content |
+| Transcription | Records session input/output to configured locations |
+| AMSI | Interface for antimalware scanning of supported content |
+| PSReadLine history | Stores interactive command history |
+| PowerShell Operational log | Stores PowerShell provider events |
+
+PSReadLine history is not a replacement for script-block logging. AMSI is not a complete event log. Configure logging centrally and protect transcript locations.
+
+## 6. Defender and Attack Surface Reduction (ASR)
+
+```powershell
+Get-MpComputerStatus |
+    Select-Object AntivirusEnabled, RealTimeProtectionEnabled,
+        BehaviorMonitorEnabled, IoavProtectionEnabled,
+        IsTamperProtected, AntivirusSignatureLastUpdated
+Get-MpPreference |
+    Select-Object AttackSurfaceReductionRules_Ids,
+        AttackSurfaceReductionRules_Actions,
+        ExclusionPath, ExclusionProcess, ExclusionExtension
+```
+
+<b>Process:</b> <code>Get-MpComputerStatus</code> reads Defender protection/status properties; <code>Get-MpPreference</code> reads preference values including ASR rule IDs/actions and configured exclusions.
+
+<b>Expected output:</b> Antivirus/real-time protection state, signature update time, ASR identifiers/actions and exclusion lists where supported.
+
+<b>Next:</b> Compare effective configuration with the approved baseline and central Intune/Group Policy policy. Investigate broad or unexplained exclusions and review Defender Operational events.
+
+<b>If cmdlets are missing/blocked:</b> Check Defender platform/module, OS support, privileges, tamper protection and whether another endpoint security product or central policy controls the settings. Local preference output may not show every centrally enforced state.
+
+Review real-time/tamper protection, narrow and justified exclusions, ASR audit/block mode, and central monitoring. Broad or unexplained exclusions reduce visibility and protection.
+
+## 7. AppLocker and WDAC
+
+| Technology | Purpose |
+| --- | --- |
+| AppLocker | Allows/denies apps and scripts based on rules and identity |
+| WDAC / App Control for Business | Controls which applications and drivers are trusted |
+
+```powershell
+Get-AppLockerPolicy -Effective -Xml
+```
+
+<b>Process:</b> <code>Get-AppLockerPolicy -Effective -Xml</code> reads the effective AppLocker policy applied to the host and emits it as XML. It is a read-only policy query.
+
+<b>Expected output:</b> XML rule collections for executable, script, Windows Installer, DLL and packaged-app rules where configured.
+
+<b>Next:</b> Determine whether enforcement is active or audit-only; inspect default/exception rules, publisher/path/hash conditions, writable allowed directories and AppLocker event logs. Assess WDAC separately.
+
+<b>If empty/error:</b> Check edition/support, AppLocker service/policy configuration, permissions and whether the policy is managed centrally. An empty policy is not evidence that WDAC is disabled.
+
+## 8. Audit policy and Sysmon
+
+```shell
+auditpol /get /category:*
+```
+
+<b>Process:</b> <code>auditpol /get /category:*</code> queries the current system's Advanced Audit Policy subcategories and reports success/failure auditing settings.
+
+<b>Expected output:</b> A list of audit categories/subcategories with Success, Failure or No Auditing states.
+
+<b>Next:</b> Compare relevant subcategories (logon, account management, process creation, policy change, privilege use) with the logging requirements; validate by generating a benign test event and checking the log.
+
+<b>If access is denied:</b> Run from an approved administrative context or record the access limitation. Also check whether Group Policy/MDM refreshes the effective audit settings.
+
+High-value areas: logon/account logon; account and group management; process creation; file-share/object access where justified; policy changes; privilege use; service installation and scheduled-task changes.
+
+Sysmon is an optional Sysinternals service/driver. Common event categories include process creation, network connections, driver/image loads, file creation and registry changes. Coverage depends on configuration. Review version, exclusions, event volume, retention and forwarding.
+
+## 9. Defensive control matrix
+
+| Control | Purpose | Validation evidence |
+| --- | --- | --- |
+| Defender | Endpoint malware/behaviour protection | Status, detections and policy |
+| ASR | Reduce common attack behaviours | Rule IDs, audit/block actions |
+| AppLocker / WDAC | Application and driver control | Effective policy and events |
+| Credential Guard | Isolate selected secrets using VBS | Device Guard status |
+| LSA protection | Protect LSASS from unprotected access | Effective state and events |
+| Windows LAPS | Unique managed local admin passwords | Policy, directory ACL and retrieval audit |
+| Windows Firewall | Restrict host network exposure | Effective profiles/rules/logs |
+| Advanced Audit Policy | Generate security telemetry | auditpol output and event validation |
+| PowerShell logging | Improve script visibility | Policy and Operational events |
+| Sysmon | Detailed endpoint telemetry | Configuration and event stream |
+
+## 10. Incident-triage sequence
+
+```txt
+Confirm scope and preserve system state
+→ record host identity, time zone and clock context
+→ identify users, sessions and privileged accounts
+→ preserve Security, System, PowerShell and Sysmon logs
+→ inventory services, tasks, drivers and network connections
+→ identify relevant file-system and registry artefacts
+→ correlate events into a timeline
+→ document gaps, confidence and alternative explanations
+→ recommend containment/remediation through the incident owner
+```
+
+<b>How to follow the sequence:</b> Establish scope and time context first; identify identities/sessions; preserve relevant central and local logs; inventory volatile process/network/service/task state; collect file-system/Registry artefacts; then correlate into a timeline. Containment and eradication decisions belong to the incident owner and must account for evidence preservation and business impact.
+
+<b>Expected result:</b> A timeline with source references, confidence levels, collection gaps and a documented containment/remediation recommendation.
+
+<b>If evidence is missing:</b> Record the source, policy, retention or access limitation. Do not infer that an event did not happen simply because the artefact is unavailable.
+
+<b>Module summary:</b> Artefacts have different evidentiary value and limitations. Preserve before remediation. Validate Defender, ASR, AppLocker/WDAC, LAPS, Credential Guard and logging through effective state and telemetry. A missing event does not prove an action did not occur.
+
 </details>
