@@ -134,6 +134,8 @@ Use these notes only on systems and networks you own or are explicitly authorise
 
 ## Detailed modules
 
+<a id="module-01-01-reconnaissance-osint"></a>
+
 <details>
 <summary>01 — Reconnaissance & OSINT</summary>
 
@@ -481,6 +483,8 @@ command -v ffuf
 </details>
 
 </details>
+
+<a id="module-02-02-scanning-service-enumeration"></a>
 
 <details>
 <summary>02 — Scanning & Service Enumeration</summary>
@@ -993,6 +997,8 @@ command -v nc
 </details>
 
 </details>
+
+<a id="module-03-03-web-application-testing"></a>
 
 <details>
 <summary>03 — Web Application Testing</summary>
@@ -1551,6 +1557,8 @@ command -v sqlmap
 
 </details>
 
+<a id="module-04-04-exploitation-initial-access"></a>
+
 <details>
 <summary>04 — Exploitation & Initial Access</summary>
 
@@ -2097,6 +2105,8 @@ command -v nc
 
 </details>
 
+<a id="module-05-05-linux-credential-attacks-secrets"></a>
+
 <details>
 <summary>05 — Linux Credential Attacks & Secrets</summary>
 
@@ -2457,6 +2467,8 @@ command -v hashid
 </details>
 
 </details>
+
+<a id="module-06-06-linux-privilege-escalation"></a>
 
 <details>
 <summary>06 — Linux Privilege Escalation</summary>
@@ -4283,6 +4295,8 @@ A finding is ready to report only when the affected asset and scope are clear, t
 
 </details>
 
+<a id="module-09-09-linux-post-exploitation-internal-enumeration"></a>
+
 <details>
 <summary>09 — Linux Post-Exploitation & Internal Enumeration</summary>
 
@@ -4595,6 +4609,8 @@ python3 --version
 </details>
 
 </details>
+
+<a id="module-10-10-linux-pivoting-tunneling"></a>
 
 <details>
 <summary>10 — Linux Pivoting & Tunneling</summary>
@@ -4941,6 +4957,8 @@ command -v chisel
 </details>
 
 </details>
+
+<a id="module-11-11-linux-automation-tooling"></a>
 
 <details>
 <summary>11 — Linux Automation & Tooling</summary>
@@ -5344,6 +5362,8 @@ command -v autorecon
 </details>
 
 </details>
+
+<a id="module-12-12-linux-assessment-workflow"></a>
 
 <details>
 <summary>12 — Linux Assessment Workflow</summary>
