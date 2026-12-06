@@ -6,16 +6,16 @@
 
 ## Curriculum navigation
 
-- [01 — Reconnaissance & OSINT](#module-01-01-reconnaissance-osint)
-- [02 — Scanning & Service Enumeration](#module-02-02-scanning-service-enumeration)
-- [03 — Web Application Testing](#module-03-03-web-application-testing)
-- [04 — Exploitation & Initial Access](#module-04-04-exploitation-initial-access)
-- [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets)
-- [06 — Linux Privilege Escalation](#module-06-06-linux-privilege-escalation)
-- [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration)
-- [10 — Linux Pivoting & Tunneling](#module-10-10-linux-pivoting-tunneling)
-- [11 — Linux Automation & Tooling](#module-11-11-linux-automation-tooling)
-- [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+- [01 — Reconnaissance & OSINT](#linux-module-01-reconnaissance-and-osint)
+- [02 — Scanning & Service Enumeration](#linux-module-02-scanning-and-service-enumeration)
+- [03 — Web Application Testing](#linux-module-03-web-application-testing)
+- [04 — Exploitation & Initial Access](#linux-module-04-exploitation-and-initial-access)
+- [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets)
+- [06 — Linux Privilege Escalation](#linux-module-06-privilege-escalation)
+- [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration)
+- [10 — Linux Pivoting & Tunneling](#linux-module-10-pivoting-and-tunneling)
+- [11 — Linux Automation & Tooling](#linux-module-11-automation-and-tooling)
+- [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 ---
 
@@ -134,12 +134,12 @@ Use these notes only on systems and networks you own or are explicitly authorise
 
 ## Detailed modules
 
-<a id="module-01-01-reconnaissance-osint"></a>
+## Linux Module 01: Reconnaissance and OSINT
 
 <details>
-<summary>01 — Reconnaissance & OSINT</summary>
+<summary>Expand module notes — 01 — Reconnaissance & OSINT</summary>
 
-**Related concepts:** [02 — Scanning & Service Enumeration](#module-02-02-scanning-service-enumeration) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [02 — Scanning & Service Enumeration](#linux-module-02-scanning-and-service-enumeration) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 <details>
 <summary>WHOIS</summary>
@@ -484,12 +484,12 @@ command -v ffuf
 
 </details>
 
-<a id="module-02-02-scanning-service-enumeration"></a>
+## Linux Module 02: Scanning and Service Enumeration
 
 <details>
-<summary>02 — Scanning & Service Enumeration</summary>
+<summary>Expand module notes — 02 — Scanning & Service Enumeration</summary>
 
-**Related concepts:** [01 — Reconnaissance & OSINT](#module-01-01-reconnaissance-osint) · [03 — Web Application Testing](#module-03-03-web-application-testing) · [04 — Exploitation & Initial Access](#module-04-04-exploitation-initial-access) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [01 — Reconnaissance & OSINT](#linux-module-01-reconnaissance-and-osint) · [03 — Web Application Testing](#linux-module-03-web-application-testing) · [04 — Exploitation & Initial Access](#linux-module-04-exploitation-and-initial-access) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** command first. Explanation = flags only.
 
@@ -998,12 +998,12 @@ command -v nc
 
 </details>
 
-<a id="module-03-03-web-application-testing"></a>
+## Linux Module 03: Web Application Testing
 
 <details>
-<summary>03 — Web Application Testing</summary>
+<summary>Expand module notes — 03 — Web Application Testing</summary>
 
-**Related concepts:** [02 — Scanning & Service Enumeration](#module-02-02-scanning-service-enumeration) · [04 — Exploitation & Initial Access](#module-04-04-exploitation-initial-access) · [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [02 — Scanning & Service Enumeration](#linux-module-02-scanning-and-service-enumeration) · [04 — Exploitation & Initial Access](#linux-module-04-exploitation-and-initial-access) · [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** practical commands and request patterns. Explanation = flags/options only.
 
@@ -1557,12 +1557,12 @@ command -v sqlmap
 
 </details>
 
-<a id="module-04-04-exploitation-initial-access"></a>
+## Linux Module 04: Exploitation and Initial Access
 
 <details>
-<summary>04 — Exploitation & Initial Access</summary>
+<summary>Expand module notes — 04 — Exploitation & Initial Access</summary>
 
-**Related concepts:** [03 — Web Application Testing](#module-03-03-web-application-testing) · [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets) · [06 — Linux Privilege Escalation](#module-06-06-linux-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [03 — Web Application Testing](#linux-module-03-web-application-testing) · [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets) · [06 — Linux Privilege Escalation](#linux-module-06-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** commands first. Explanation = flags/options only. Use only against authorized eCPPT/CTF targets.
 
@@ -2105,12 +2105,12 @@ command -v nc
 
 </details>
 
-<a id="module-05-05-linux-credential-attacks-secrets"></a>
+## Linux Module 05: Credential Attacks and Secrets
 
 <details>
-<summary>05 — Linux Credential Attacks & Secrets</summary>
+<summary>Expand module notes — 05 — Linux Credential Attacks & Secrets</summary>
 
-**Related concepts:** [04 — Exploitation & Initial Access](#module-04-04-exploitation-initial-access) · [06 — Linux Privilege Escalation](#module-06-06-linux-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [04 — Exploitation & Initial Access](#linux-module-04-exploitation-and-initial-access) · [06 — Linux Privilege Escalation](#linux-module-06-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** commands first. Explanation = flags/options only. Use only against authorized lab targets.
 
@@ -2468,12 +2468,12 @@ command -v hashid
 
 </details>
 
-<a id="module-06-06-linux-privilege-escalation"></a>
+## Linux Module 06: Privilege Escalation
 
 <details>
-<summary>06 — Linux Privilege Escalation</summary>
+<summary>Expand module notes — 06 — Linux Privilege Escalation</summary>
 
-**Related concepts:** [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets) · [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [10 — Linux Pivoting & Tunneling](#module-10-10-linux-pivoting-tunneling) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets) · [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [10 — Linux Pivoting & Tunneling](#linux-module-10-pivoting-and-tunneling) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Learning method:** Understand the objective → run the command → read the output → follow the matching branch → verify the result.
 
@@ -4295,12 +4295,12 @@ A finding is ready to report only when the affected asset and scope are clear, t
 
 </details>
 
-<a id="module-09-09-linux-post-exploitation-internal-enumeration"></a>
+## Linux Module 09: Post-Exploitation and Internal Enumeration
 
 <details>
-<summary>09 — Linux Post-Exploitation & Internal Enumeration</summary>
+<summary>Expand module notes — 09 — Linux Post-Exploitation & Internal Enumeration</summary>
 
-**Related concepts:** [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets) · [06 — Linux Privilege Escalation](#module-06-06-linux-privilege-escalation) · [10 — Linux Pivoting & Tunneling](#module-10-10-linux-pivoting-tunneling) · [11 — Linux Automation & Tooling](#module-11-11-linux-automation-tooling) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets) · [06 — Linux Privilege Escalation](#linux-module-06-privilege-escalation) · [10 — Linux Pivoting & Tunneling](#linux-module-10-pivoting-and-tunneling) · [11 — Linux Automation & Tooling](#linux-module-11-automation-and-tooling) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** commands first. Explanation = flags/options only.
 
@@ -4610,12 +4610,12 @@ python3 --version
 
 </details>
 
-<a id="module-10-10-linux-pivoting-tunneling"></a>
+## Linux Module 10: Pivoting and Tunneling
 
 <details>
-<summary>10 — Linux Pivoting & Tunneling</summary>
+<summary>Expand module notes — 10 — Linux Pivoting & Tunneling</summary>
 
-**Related concepts:** [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [11 — Linux Automation & Tooling](#module-11-11-linux-automation-tooling) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [11 — Linux Automation & Tooling](#linux-module-11-automation-and-tooling) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** copy the command, replace placeholders, then verify the tunnel. Explanation = flags/options only.
 
@@ -4958,12 +4958,12 @@ command -v chisel
 
 </details>
 
-<a id="module-11-11-linux-automation-tooling"></a>
+## Linux Module 11: Automation and Tooling
 
 <details>
-<summary>11 — Linux Automation & Tooling</summary>
+<summary>Expand module notes — 11 — Linux Automation & Tooling</summary>
 
-**Related concepts:** [01 — Reconnaissance & OSINT](#module-01-01-reconnaissance-osint) · [02 — Scanning & Service Enumeration](#module-02-02-scanning-service-enumeration) · [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [12 — Linux Assessment Workflow](#module-12-12-linux-assessment-workflow)
+**Related concepts:** [01 — Reconnaissance & OSINT](#linux-module-01-reconnaissance-and-osint) · [02 — Scanning & Service Enumeration](#linux-module-02-scanning-and-service-enumeration) · [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [12 — Linux Assessment Workflow](#linux-module-12-assessment-workflow)
 
 > **Format:** tool command + flag explanation. No tool theory.
 
@@ -5363,12 +5363,12 @@ command -v autorecon
 
 </details>
 
-<a id="module-12-12-linux-assessment-workflow"></a>
+## Linux Module 12: Assessment Workflow
 
 <details>
-<summary>12 — Linux Assessment Workflow</summary>
+<summary>Expand module notes — 12 — Linux Assessment Workflow</summary>
 
-**Related concepts:** [01 — Reconnaissance & OSINT](#module-01-01-reconnaissance-osint) · [02 — Scanning & Service Enumeration](#module-02-02-scanning-service-enumeration) · [03 — Web Application Testing](#module-03-03-web-application-testing) · [04 — Exploitation & Initial Access](#module-04-04-exploitation-initial-access) · [05 — Linux Credential Attacks & Secrets](#module-05-05-linux-credential-attacks-secrets) · [06 — Linux Privilege Escalation](#module-06-06-linux-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#module-09-09-linux-post-exploitation-internal-enumeration) · [10 — Linux Pivoting & Tunneling](#module-10-10-linux-pivoting-tunneling) · [11 — Linux Automation & Tooling](#module-11-11-linux-automation-tooling)
+**Related concepts:** [01 — Reconnaissance & OSINT](#linux-module-01-reconnaissance-and-osint) · [02 — Scanning & Service Enumeration](#linux-module-02-scanning-and-service-enumeration) · [03 — Web Application Testing](#linux-module-03-web-application-testing) · [04 — Exploitation & Initial Access](#linux-module-04-exploitation-and-initial-access) · [05 — Linux Credential Attacks & Secrets](#linux-module-05-credential-attacks-and-secrets) · [06 — Linux Privilege Escalation](#linux-module-06-privilege-escalation) · [09 — Linux Post-Exploitation & Internal Enumeration](#linux-module-09-post-exploitation-and-internal-enumeration) · [10 — Linux Pivoting & Tunneling](#linux-module-10-pivoting-and-tunneling) · [11 — Linux Automation & Tooling](#linux-module-11-automation-and-tooling)
 
 **Purpose:** Follow evidence in a fixed order. Do not jump to privilege escalation before confirming the operating system, access level, and attack surface.
 
